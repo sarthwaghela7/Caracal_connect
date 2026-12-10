@@ -10,9 +10,9 @@ import httpx
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 LOCAL = os.environ.get("CONNECT_UPLOADS", os.path.join(BASE, "uploads"))
-URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
-KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
-BUCKET = os.environ.get("SUPABASE_BUCKET", "uploads")
+URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+KEY = os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
+BUCKET = os.environ.get("SUPABASE_BUCKET", "uploads").strip()
 REMOTE = bool(URL and KEY)
 
 

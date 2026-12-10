@@ -43,7 +43,7 @@ app.add_middleware(
 
 
 # ---------- database (Postgres / Supabase) ----------
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 if not DATABASE_URL:
     raise RuntimeError("Set DATABASE_URL to your Supabase Postgres connection string")
 
