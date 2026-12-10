@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { Mic, Speaker, Video, X } from '../icons.jsx'
 import { useLevel } from '../meet/useLevel.js'
+import { Pick } from '../meet/schedule.jsx'
 
 function Select({ label, icon: Icon, list, value, onChange, empty }) {
   return (
-    <label className="field">
+    <div className="field">
       <span className="field-label"><Icon size={16} /> {label}</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)} disabled={!list.length}>
-        {!list.length && <option>{empty}</option>}
-        {list.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
-      </select>
-    </label>
+      <Pick value={value} options={list.map((d) => ({ value: d.id, label: d.label }))} onChange={onChange}
+        disabled={!list.length} placeholder={list.length ? 'Default' : empty} />
+    </div>
   )
 }
 

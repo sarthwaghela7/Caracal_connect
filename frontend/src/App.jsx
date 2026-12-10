@@ -34,7 +34,7 @@ export default function App() {
   return (
     <AuthCtx.Provider value={{ user, signIn, signOut }}>
       <Routes>
-        <Route path="/login" element={<Auth />} />
+        <Route path="/login" element={<Auth mode="login" key="login" />} />        <Route path="/signup" element={<Auth mode="signup" key="signup" />} />
         <Route element={<Protected><ChatProvider><Shell /></ChatProvider></Protected>}>
           <Route path="/chats" element={<Chats key="dm" />} />
           <Route path="/chats/:id" element={<Chats key="dm" />} />

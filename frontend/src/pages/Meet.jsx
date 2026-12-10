@@ -98,7 +98,7 @@ function HourWheel({ day, events, now, isToday, onJoin, onEdit, onRemove, onAdd 
           return (
             <button key={h} className={`wrow d${Math.min(d, 3)} ${nowHour ? 'now' : ''}`} style={{ height: ROW }} onClick={() => (d ? go(h) : onAdd(h))}>
               <span className="wtime">{fmtTime(new Date(2000, 0, 1, h))}</span>
-              {n > 0 && <i className="wdots">{Array.from({ length: Math.min(n, 3) }, (_, k) => <b key={k} />)}</i>}
+              {n > 0 && <i className="wcount">{n}</i>}
             </button>
           )
         })}

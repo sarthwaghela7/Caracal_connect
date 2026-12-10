@@ -37,7 +37,7 @@ function useOutside(open, setOpen) {
 }
 
 /** Styled dropdown that replaces native <select>. */
-function Pick({ icon: Icon, label, value, options, onChange }) {
+export function Pick({ icon: Icon, label, value, options, onChange, disabled, placeholder }) {
   const [open, setOpen] = useState(false)
   const ref = useOutside(open, setOpen)
   const list = useRef()
@@ -45,9 +45,9 @@ function Pick({ icon: Icon, label, value, options, onChange }) {
   const cur = options.find((o) => o.value === value)
   return (
     <div className="pick" ref={ref}>
-      <span className="pick-label">{label}</span>
-      <button type="button" className={`pick-btn ${open ? 'open' : ''}`} onClick={() => setOpen(!open)}>
-        {Icon && <Icon size={17} />}<span className="grow ellipsis">{cur ? cur.label : value}</span><ChevronDown size={16} className="pick-caret" />
+      {label && <span className="pick-label">{label}</span>}
+      <button type="button" disabled={disabled} className={`pick-btn ${open ? 'open' : ''}`} onClick={() => setOpen(!open)}>
+        {Icon && <Icon size={17} />}<span className="grow ellipsis">{cur ? cur.label : placeholder || value}</span><ChevronDown size={16} className="pick-caret" />
       </button>
       {open && (
         <div className="pick-pop" ref={list}>
