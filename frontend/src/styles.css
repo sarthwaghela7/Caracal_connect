@@ -137,7 +137,9 @@ label { display: grid; gap: .4rem; font-size: .88rem; font-weight: 500; color: v
 .main-area { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .filmstrip { width: clamp(180px, 20%, 260px); display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .tile.strip { width: 100%; aspect-ratio: 16/9; flex-shrink: 0; }
-.ready-card { position: absolute; left: 16px; bottom: 16px; width: min(380px, calc(100% - 32px)); z-index: 3; }
+.ready-card { position: absolute; left: 16px; bottom: 16px; width: min(380px, calc(100% - 32px)); z-index: 3; grid-template-columns: minmax(0, 1fr); }
+.ready-card .linkbox { min-width: 0; }
+.ready-card .linkbox .btn { flex-shrink: 0; }
 
 /* side panel */
 .panel { width: 360px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; min-height: 0; box-shadow: var(--shadow); }
