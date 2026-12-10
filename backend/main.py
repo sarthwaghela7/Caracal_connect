@@ -1,9 +1,9 @@
-"""Connect - chat + video meetings backend (FastAPI + SQLite).
+"""Connect - chat + video meetings backend (FastAPI + Postgres/Supabase).
 
 - Accounts: one account per email (email + password), bearer tokens.
 - Chats: direct + group conversations, text / image / file messages, pins, search, unread counts.
 - Realtime: /ws/_user pushes chat events; /ws/{room} is WebRTC meeting signaling.
-- Files are stored on disk in ./uploads and served only to conversation members.
+- Files live in Supabase Storage (or ./uploads locally) and are served only to conversation members.
 """
 import asyncio
 import hashlib
@@ -12,22 +12,25 @@ import mimetypes
 import os
 import re
 import secrets
-import sqlite3
 import string
 import time
+from contextlib import contextmanager
+from urllib.parse import quote
 from typing import Dict, List, Optional, Set
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+import psycopg
+from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
+import storage
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.environ.get("CONNECT_DB", os.path.join(BASE, "connect.db"))
-UPLOADS = os.environ.get("CONNECT_UPLOADS", os.path.join(BASE, "uploads"))
 MAX_UPLOAD = 25 * 1024 * 1024
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-os.makedirs(UPLOADS, exist_ok=True)
 
 app = FastAPI(title="Connect")
 app.add_middleware(
@@ -39,116 +42,142 @@ app.add_middleware(
 )
 
 
-# ---------- database ----------
-def db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+# ---------- database (Postgres / Supabase) ----------
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+if not DATABASE_URL:
+    raise RuntimeError("Set DATABASE_URL to your Supabase Postgres connection string")
+
+
+class Row(dict):
+    """Row that supports row["col"], row[0] and dict(row), like sqlite3.Row did."""
+
+    def __getitem__(self, k):
+        return list(self.values())[k] if isinstance(k, int) else super().__getitem__(k)
+
+
+def _row_factory(cursor):
+    cols = [d.name for d in cursor.description] if cursor.description else []
+    return lambda values: Row(zip(cols, values))
+
+
+class Conn:
+    """Thin wrapper so the SQL below can keep using `?` placeholders."""
+
+    def __init__(self, raw: psycopg.Connection) -> None:
+        self.raw = raw
+
+    @staticmethod
+    def _q(sql: str) -> str:
+        return sql.replace("%", "%%").replace("?", "%s")
+
+    def execute(self, sql: str, args=()):
+        return self.raw.execute(self._q(sql), args)
+
+    def executemany(self, sql: str, seq):
+        cur = self.raw.cursor()
+        cur.executemany(self._q(sql), seq)
+        return cur
+
+
+pool = ConnectionPool(
+    DATABASE_URL,
+    min_size=1,
+    max_size=int(os.environ.get("DB_POOL_MAX", "10")),
+    # prepare_threshold=None keeps this working behind Supabase's transaction pooler (port 6543)
+    kwargs={"row_factory": _row_factory, "prepare_threshold": None},
+    check=ConnectionPool.check_connection,
+    open=True,
+)
+
+
+@contextmanager
+def db():
+    """Transaction: commits on success, rolls back on error, returns the connection to the pool."""
+    with pool.connection() as raw:
+        yield Conn(raw)
+
+
+SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        pw_hash TEXT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS tokens (
+        token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at DOUBLE PRECISION NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS rooms (
+        code TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        host_id TEXT NOT NULL REFERENCES users(id),
+        created_at DOUBLE PRECISION NOT NULL,
+        starts_at DOUBLE PRECISION,
+        duration INTEGER NOT NULL DEFAULT 30,
+        notes TEXT NOT NULL DEFAULT '')""",
+    """CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'dm',   -- dm | group
+        title TEXT,
+        created_by TEXT,
+        a_id TEXT,                         -- dm only (sorted pair)
+        b_id TEXT,
+        created_at DOUBLE PRECISION NOT NULL,
+        last_at DOUBLE PRECISION NOT NULL,
+        UNIQUE (a_id, b_id))""",
+    """CREATE TABLE IF NOT EXISTS conv_members (
+        conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        role TEXT NOT NULL DEFAULT 'member',  -- admin | member
+        joined_at DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (conv_id, user_id))""",
+    "CREATE INDEX IF NOT EXISTS idx_members_user ON conv_members(user_id)",
+    """CREATE TABLE IF NOT EXISTS files (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL REFERENCES users(id),
+        name TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size BIGINT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS messages (
+        id BIGSERIAL PRIMARY KEY,
+        conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        sender_id TEXT NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL,            -- text | image | file | system
+        text TEXT NOT NULL DEFAULT '',
+        file_id TEXT REFERENCES files(id),
+        created_at DOUBLE PRECISION NOT NULL,
+        pinned_at DOUBLE PRECISION,
+        pinned_by TEXT)""",
+    "CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id)",
+    """CREATE TABLE IF NOT EXISTS reads (
+        conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        last_read BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (conv_id, user_id))""",
+]
+TABLES = ["users", "tokens", "rooms", "conversations", "conv_members", "files", "messages", "reads"]
 
 
 def init_db() -> None:
     with db() as c:
-        c.executescript(
-            """
-            PRAGMA journal_mode = WAL;
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY,
-                email TEXT NOT NULL UNIQUE,
-                name TEXT NOT NULL,
-                pw_hash TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS tokens (
-                token TEXT PRIMARY KEY,
-                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                created_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS rooms (
-                code TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                host_id TEXT NOT NULL REFERENCES users(id),
-                created_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS conversations (
-                id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL DEFAULT 'dm',   -- dm | group
-                title TEXT,
-                created_by TEXT,
-                a_id TEXT,                         -- dm only (sorted pair)
-                b_id TEXT,
-                created_at REAL NOT NULL,
-                last_at REAL NOT NULL,
-                UNIQUE (a_id, b_id)
-            );
-            CREATE TABLE IF NOT EXISTS conv_members (
-                conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-                user_id TEXT NOT NULL REFERENCES users(id),
-                role TEXT NOT NULL DEFAULT 'member',  -- admin | member
-                joined_at REAL NOT NULL,
-                PRIMARY KEY (conv_id, user_id)
-            );
-            CREATE INDEX IF NOT EXISTS idx_members_user ON conv_members(user_id);
-            CREATE TABLE IF NOT EXISTS files (
-                id TEXT PRIMARY KEY,
-                owner_id TEXT NOT NULL REFERENCES users(id),
-                name TEXT NOT NULL,
-                mime TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-                sender_id TEXT NOT NULL REFERENCES users(id),
-                kind TEXT NOT NULL,            -- text | image | file | system
-                text TEXT NOT NULL DEFAULT '',
-                file_id TEXT REFERENCES files(id),
-                created_at REAL NOT NULL,
-                pinned_at REAL,
-                pinned_by TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id);
-            CREATE TABLE IF NOT EXISTS reads (
-                conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-                user_id TEXT NOT NULL REFERENCES users(id),
-                last_read INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (conv_id, user_id)
-            );
-            """
-        )
-
-
-def migrate() -> None:
-    """Upgrade databases created before groups / pinning existed. Keeps all data."""
-    with db() as c:
-        rcols = {r[1] for r in c.execute("PRAGMA table_info(rooms)")}
-        for col, ddl in (("starts_at", "REAL"), ("duration", "INTEGER NOT NULL DEFAULT 30"), ("notes", "TEXT NOT NULL DEFAULT ''")):
-            if col not in rcols:
-                c.execute(f"ALTER TABLE rooms ADD COLUMN {col} {ddl}")
-        cols = {r[1] for r in c.execute("PRAGMA table_info(conversations)")}
-        if "kind" not in cols:
-            c.execute("PRAGMA foreign_keys = OFF")
-            c.executescript("""
-                ALTER TABLE conversations RENAME TO conversations_old;
-                CREATE TABLE conversations (
-                    id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'dm', title TEXT, created_by TEXT,
-                    a_id TEXT, b_id TEXT, created_at REAL NOT NULL, last_at REAL NOT NULL, UNIQUE (a_id, b_id));
-                INSERT INTO conversations (id, kind, a_id, b_id, created_at, last_at)
-                    SELECT id, 'dm', a_id, b_id, created_at, last_at FROM conversations_old;
-                DROP TABLE conversations_old;
-            """)
-        c.execute("""INSERT OR IGNORE INTO conv_members (conv_id, user_id, role, joined_at)
-                     SELECT id, a_id, 'member', created_at FROM conversations WHERE kind='dm'
-                     UNION ALL SELECT id, b_id, 'member', created_at FROM conversations WHERE kind='dm'""")
-        mcols = {r[1] for r in c.execute("PRAGMA table_info(messages)")}
-        if "pinned_at" not in mcols:
-            c.execute("ALTER TABLE messages ADD COLUMN pinned_at REAL")
-            c.execute("ALTER TABLE messages ADD COLUMN pinned_by TEXT")
+        c.execute("SELECT pg_advisory_xact_lock(727274)")  # serialise concurrent boots
+        for stmt in SCHEMA:
+            c.execute(stmt)
+        # Supabase exposes `public` tables over its REST API. RLS with no policies blocks that
+        # route entirely; this backend connects as a privileged role, so it is unaffected.
+        for t in TABLES:
+            c.execute(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY")
 
 
 init_db()
-migrate()
+storage.init()
+
+
+@app.on_event("shutdown")
+def _close_pool() -> None:
+    pool.close()
 
 
 # ---------- auth helpers ----------
@@ -225,7 +254,7 @@ def register(body: RegisterIn):
     try:
         with db() as c:
             c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(body.password), time.time()))
-    except sqlite3.IntegrityError:
+    except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "An account with this email already exists. Log in instead.")
     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
 
@@ -358,14 +387,14 @@ MSG_SELECT = """SELECT m.*, f.name AS f_name, f.mime AS f_mime, f.size AS f_size
                 FROM messages m LEFT JOIN files f ON f.id = m.file_id"""
 
 
-def members_out(c: sqlite3.Connection, conv_id: str) -> List[dict]:
+def members_out(c: Conn, conv_id: str) -> List[dict]:
     rows = c.execute(
         """SELECT u.id, u.name, u.email, m.role FROM conv_members m JOIN users u ON u.id = m.user_id
            WHERE m.conv_id=? ORDER BY (m.role='admin') DESC, m.joined_at""", (conv_id,)).fetchall()
     return [{**dict(r), "online": users_hub.online(r["id"])} for r in rows]
 
 
-def conv_summary(c: sqlite3.Connection, conv, uid: str) -> dict:
+def conv_summary(c: Conn, conv, uid: str) -> dict:
     last = c.execute(MSG_SELECT + " WHERE m.conv_id=? ORDER BY m.id DESC LIMIT 1", (conv["id"],)).fetchone()
     read = c.execute("SELECT last_read FROM reads WHERE conv_id=? AND user_id=?", (conv["id"], uid)).fetchone()
     unread = c.execute(
@@ -396,12 +425,12 @@ async def push_summaries(conv_id: str, event: str = "conversation", uids: Option
         await users_hub.push(u, {"type": event, "conversation": s})
 
 
-def add_system(c: sqlite3.Connection, conv_id: str, actor: str, text: str) -> int:
-    cur = c.execute(
-        "INSERT INTO messages (conv_id, sender_id, kind, text, created_at) VALUES (?,?,?,?,?)",
-        (conv_id, actor, "system", text, time.time()))
+def add_system(c: Conn, conv_id: str, actor: str, text: str) -> int:
+    msg_id = c.execute(
+        "INSERT INTO messages (conv_id, sender_id, kind, text, created_at) VALUES (?,?,?,?,?) RETURNING id",
+        (conv_id, actor, "system", text, time.time())).fetchone()["id"]
     c.execute("UPDATE conversations SET last_at=? WHERE id=?", (time.time(), conv_id))
-    return cur.lastrowid
+    return msg_id
 
 
 async def broadcast_message(conv_id: str, msg_id: int) -> dict:
@@ -470,7 +499,7 @@ def require_admin(conv, uid: str) -> None:
         raise HTTPException(403, "Only group admins can do that")
 
 
-def names(c: sqlite3.Connection, ids: List[str]) -> List[str]:
+def names(c: Conn, ids: List[str]) -> List[str]:
     return [c.execute("SELECT name FROM users WHERE id=?", (i,)).fetchone()["name"] for i in ids]
 
 
@@ -602,8 +631,7 @@ async def send_message(
             raise HTTPException(413, "Files can be up to 25 MB")
         mime = file.content_type or mimetypes.guess_type(file.filename)[0] or "application/octet-stream"
         file_id = secrets.token_hex(12)
-        with open(os.path.join(UPLOADS, file_id), "wb") as fh:
-            fh.write(data)
+        await asyncio.to_thread(storage.put, file_id, data, mime)
         kind = "image" if mime.startswith("image/") and mime != "image/svg+xml" else "file"
         with db() as c:
             c.execute("INSERT INTO files VALUES (?,?,?,?,?,?)",
@@ -613,8 +641,8 @@ async def send_message(
     now = time.time()
     with db() as c:
         msg_id = c.execute(
-            "INSERT INTO messages (conv_id, sender_id, kind, text, file_id, created_at) VALUES (?,?,?,?,?,?)",
-            (conv_id, user["id"], kind, text, file_id, now)).lastrowid
+            "INSERT INTO messages (conv_id, sender_id, kind, text, file_id, created_at) VALUES (?,?,?,?,?,?) RETURNING id",
+            (conv_id, user["id"], kind, text, file_id, now)).fetchone()["id"]
         c.execute("UPDATE conversations SET last_at=? WHERE id=?", (now, conv_id))
         c.execute("""INSERT INTO reads VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
                      DO UPDATE SET last_read=excluded.last_read""", (conv_id, user["id"], msg_id))
@@ -668,7 +696,7 @@ async def mark_read(conv_id: str, body: ReadIn, user: dict = Depends(current_use
         raise HTTPException(404, "Chat not found")
     with db() as c:
         c.execute("""INSERT INTO reads VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
-                     DO UPDATE SET last_read=max(last_read, excluded.last_read)""", (conv_id, user["id"], body.message_id))
+                     DO UPDATE SET last_read=GREATEST(reads.last_read, excluded.last_read)""", (conv_id, user["id"], body.message_id))
     await users_hub.push_many(member_ids(conv_id),
                               {"type": "read", "conv_id": conv_id, "id": user["id"], "message_id": body.message_id}, exclude=user["id"])
     return {"ok": True}
@@ -693,7 +721,7 @@ def search_messages(q: str = "", conv_id: Optional[str] = None, user: dict = Dep
         return []
     like = f"%{q}%"
     sql = MSG_SELECT + """ JOIN conv_members cm ON cm.conv_id = m.conv_id AND cm.user_id = ?
-          WHERE m.kind != 'system' AND (m.text LIKE ? OR f.name LIKE ?)"""
+          WHERE m.kind != 'system' AND (m.text ILIKE ? OR f.name ILIKE ?)"""
     args: list = [user["id"], like, like]
     if conv_id:
         sql += " AND m.conv_id=?"
@@ -721,10 +749,12 @@ def get_file(file_id: str, token: str = Query(default=""), download: int = 0):
                WHERE f.id=? LIMIT 1""", (user["id"], file_id)).fetchone()
     if not row:
         raise HTTPException(404, "File not found")
-    return FileResponse(
-        os.path.join(UPLOADS, row["id"]), media_type=row["mime"], filename=row["name"],
-        content_disposition_type="attachment" if download or row["mime"] == "image/svg+xml" else "inline",
-    )
+    data = storage.get(row["id"])
+    if data is None:
+        raise HTTPException(404, "File not found")
+    disp = "attachment" if download or row["mime"] == "image/svg+xml" else "inline"
+    return Response(data, media_type=row["mime"],
+                    headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(row['name'])}"})
 
 
 # ---------- ICE (STUN/TURN) ----------
@@ -994,3 +1024,23 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
             await hub.push_lobby(st)
         if not st.peers and not st.lobby:
             hub.rooms.pop(room, None)
+
+
+# ---------- health + built frontend (single-service deploy) ----------
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
+
+
+DIST = os.environ.get("CONNECT_STATIC", os.path.join(BASE, "..", "frontend", "dist"))
+if os.path.isdir(os.path.join(DIST, "assets")):
+    app.mount("/assets", StaticFiles(directory=os.path.join(DIST, "assets")), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        if path.startswith(("api/", "ws/")):
+            raise HTTPException(404, "Not found")
+        target = os.path.realpath(os.path.join(DIST, path))
+        if path and target.startswith(os.path.realpath(DIST) + os.sep) and os.path.isfile(target):
+            return FileResponse(target)
+        return FileResponse(os.path.join(DIST, "index.html"))
