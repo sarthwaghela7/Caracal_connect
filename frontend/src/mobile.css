@@ -1,0 +1,153 @@
+/* ================= Login / sign-up: showcase on the left, form on the right ================= */
+.au { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
+.au-show { order: -1; }
+@media (max-width: 900px) { .au { grid-template-columns: 1fr; } }
+
+/* ================= Mobile & tablet =================
+   Built for iPhone 16 Pro / 17 Pro (402px), Pixel (412px) and small Androids (360px).
+   Loaded last, so it wins over the older desktop-first rules above it. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+body { overscroll-behavior-y: none; }
+button, a, input, textarea, select { touch-action: manipulation; }
+
+@media (max-width: 960px) {
+  /* Meet: the later two-column .cx rule used to beat the single-column media query */
+  .meet-page.cx { grid-template-columns: minmax(0, 1fr) !important; gap: 1.1rem; padding: 1rem 1rem 1.6rem; align-content: start; }
+  .cx-left { position: static; }
+  .cx-day { padding: 0 .1rem; }
+}
+
+@media (max-width: 760px) {
+  /* ---------- app shell: roomy bottom tab bar ---------- */
+  .shell { background: var(--bg); }
+  .shell-main { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .rail, .shell.rail-collapsed .rail { padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); gap: 2px; background: color-mix(in srgb, var(--surface) 92%, transparent);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-top: 1px solid var(--line); justify-content: space-between; align-items: stretch; }
+  .rail-item, .shell.rail-collapsed .rail-item { flex: 1 1 0; min-width: 0; height: auto; min-height: 54px; padding: 6px 2px 4px; gap: 3px; border-radius: 14px; justify-content: center; font-size: .68rem; font-weight: 600; }
+  .rail-item .rail-icon { width: 56px; height: 30px; display: grid; place-items: center; border-radius: 999px; transition: background .2s; }
+  .rail-item.active { background: transparent; box-shadow: none; }
+  .rail-item.active .rail-icon { background: var(--accent-soft) !important; }
+  .rail-item .rail-icon .badge { top: -5px; right: 6px; }
+  .rail .pop-wrap, .shell.rail-collapsed .rail .pop-wrap { flex: 0 0 auto; display: grid; place-items: center; width: 56px; }
+  .profile-btn, .shell.rail-collapsed .profile-btn { width: 44px; height: 44px; padding: 0; justify-content: center; border-radius: 50%; }
+  .profile-btn .avatar.sm { width: 36px; height: 36px; font-size: .9rem; }
+  .rail .pop.profile-pop, .shell.rail-collapsed .rail .pop.profile-pop { position: fixed; left: 12px; right: 12px; bottom: calc(72px + env(safe-area-inset-bottom)); top: auto; width: auto; max-width: none; transform: none; }
+
+  /* ---------- Meet home ---------- */
+  .meet-page.cx { padding: .75rem .85rem 1.4rem; }
+  .cx-hero { border-radius: 24px; padding: 1.1rem 1.1rem 1rem; }
+  .cx-hero .cx-hello { font-size: clamp(1.75rem, 8vw, 2.3rem); }
+  .cx-mark { height: 84px !important; right: 8px; bottom: auto; top: 44px; opacity: .16; }
+  .cx-stats { gap: .4rem; }
+  .cx-stat { padding: .5rem .55rem; column-gap: .4rem; border-radius: 14px; }
+  .cx-stat-ico { width: 28px; height: 28px; border-radius: 9px; font-size: 17px; }
+  .cx-stat b { font-size: 1.1rem; }
+  .cx-stat small { font-size: .66rem; }
+  .cx-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+  .cx-act { padding: .7rem .65rem .65rem; border-radius: 16px; min-height: 96px; align-content: space-between; }
+  .cx-act small { display: block; font-size: .68rem; }
+  .cx-ico { width: 36px; height: 36px; margin-bottom: .25rem; }
+  .cx-join { border-radius: 14px; min-height: 48px; }
+  .up-card { border-radius: 20px; padding: 1rem; }
+  .up-actions { flex-wrap: wrap; }
+  .up-actions .btn { flex: 1 1 auto; min-height: 42px; }
+  .wheel { height: 252px; } .wheel-marks { top: 126px; }
+  .dpill { padding: .4rem .75rem; font-size: .8rem; }
+  .cx-links .agenda-row { flex-wrap: wrap; }
+
+  /* ---------- Calendar ---------- */
+  .cal { padding: .85rem .8rem 1.2rem; gap: .8rem; height: auto; }
+  .cal-bar { gap: .55rem; }
+  .cal-bar h1 { font-size: 1.25rem; min-width: 0; flex: 1 1 100%; order: -1; }
+  .cal-bar .seg { margin-left: 0; }
+  .cal-bar .btn.primary { margin-left: auto; min-height: 40px; }
+  .cal-main { border-radius: 18px; }
+  .mcell { min-height: 58px; padding: .25rem; }
+  .mnum { width: 24px; height: 24px; font-size: .78rem; }
+  .month-head { padding: .45rem .2rem; font-size: .62rem; text-align: center; }
+  .week-head, .week-grid { grid-template-columns: 38px repeat(7, 1fr); }
+  .wh b { width: 28px; height: 28px; font-size: .82rem; }
+  .cal-side { border-radius: 18px; }
+
+  /* ---------- Chats ---------- */
+  .chat-list-head { padding: 16px 14px 10px; }
+  .chat-list-head h2 { font-size: 1.5rem; }
+  .search-box { margin: 0 12px 8px; min-height: 46px; }
+  .conv { padding: 11px 10px; min-height: 64px; }
+  .chat-head { padding: calc(8px + env(safe-area-inset-top)) 8px 8px; gap: 6px; }
+  .chat-head .icon-btn { width: 42px; height: 42px; }
+  .chat-head-id { gap: 10px; }
+  .chat-name { font-size: 1rem; }
+  .messages-scroll { padding: 12px 10px 8px; overscroll-behavior: contain; }
+  .bubble { max-width: 84%; }
+  .composer { padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+  .composer textarea { font-size: 16px; }
+  .composer .icon-btn, .send-btn { width: 44px; height: 44px; }
+  .to-bottom { bottom: 78px; }
+  .drawer { z-index: 40; }
+  .file-card, .invite { min-width: 0; }
+  /* message actions: hidden until you tap a message (no hover on touch) */
+  .msg-actions { display: none; opacity: 1; position: absolute; top: -34px; z-index: 3; box-shadow: var(--shadow); }
+  .msg-row:not(.mine) .msg-actions { left: 40px; } .msg-row.mine .msg-actions { right: 8px; order: 0; }
+  .msg-row.actions-open .msg-actions { display: flex; }
+  .msg-row.actions-open .bubble { box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3px var(--accent); }
+  .msg-actions button { width: 38px; height: 36px; }
+
+  /* ---------- sheets, modals, popovers ---------- */
+  .modal-bg { align-items: end; padding: 0; }
+  .modal, .card.modal { width: 100% !important; max-width: none; max-height: 92dvh; overflow-y: auto; border-radius: 24px 24px 0 0 !important; padding: 1.2rem 1.1rem calc(1.2rem + env(safe-area-inset-bottom)); animation: sheetUp .22s cubic-bezier(.2,.8,.2,1); }
+  .sched-modal { overflow-y: auto !important; }
+  .settings { width: 100%; }
+  @keyframes sheetUp { from { transform: translateY(24px); opacity: 0; } }
+  input, select, textarea { font-size: 16px; }
+  .btn { min-height: 44px; } .btn.small { min-height: 38px; }
+  .icon-btn { width: 40px; height: 40px; }
+  .toasts { top: calc(12px + env(safe-area-inset-top)); }
+  .ready-card { left: 10px; right: 10px; bottom: 10px; width: auto; }
+  .menu-pop { left: 0; right: auto; transform: none; min-width: min(280px, 86vw); }
+
+  /* ---------- meeting room ---------- */
+  .room-head { padding: calc(8px + env(safe-area-inset-top)) 12px 0; }
+  .room .bar, .bar { padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); flex-wrap: wrap; row-gap: 4px; }
+  .room .cb { width: 46px; height: 46px; border-radius: 16px; } .room .cb.leave, .room .cb.end, .room .bar-center > button:last-child { width: 60px; }
+  .panel { inset: 8px 8px calc(4px + env(safe-area-inset-bottom)); z-index: 25; }
+  .prejoin { padding: .5rem 1rem 2rem; }
+  .prejoin-video { border-radius: 22px; }
+  .prejoin-info h1 { font-size: 1.9rem; }
+}
+
+@media (max-width: 520px) {
+  /* ---------- login / sign-up ---------- */
+  .au-form-side { padding: calc(1.1rem + env(safe-area-inset-top)) 1.25rem 1.2rem; }
+  .au-theme { position: static; align-self: flex-start; margin: .9rem 0 0; }
+  .au-trust { font-size: .7rem; gap: .2rem .15rem; }
+  .au-trust .msym { margin-left: .25rem; font-size: 15px !important; width: 15px !important; height: 15px !important; }
+  .au-form { margin: 1.4rem 0 auto; padding: .5rem 0; max-width: none; }
+  .au-head h2 { font-size: 1.8rem; }
+  .au-foot { flex-direction: column; align-items: flex-start; gap: .4rem; margin-top: 1.2rem; }
+  .au-trust { gap: .25rem .2rem; }
+  .theme-switch.compact button { padding: .45rem .5rem; }
+  /* preview overlay actions */
+  .pv-bar { gap: .35rem; }
+}
+
+@media (max-width: 380px) {
+  .cx-act small { display: none; }
+  .cx-act { min-height: 84px; }
+  .cx-hero .cx-hello { font-size: 1.65rem; }
+  .rail-item { font-size: .64rem; }
+  .rail-item .rail-icon { width: 48px; }
+  .theme-switch:not(.compact) .theme-label { font-size: .62rem; }
+}
+
+/* tablets in portrait: keep the sidebar compact and the content readable */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .meet-page.cx { padding: 1.4rem; }
+  .cx-hero { padding: 1.3rem; }
+}
+
+/* landscape phones: don't let the hero eat the screen */
+@media (max-height: 480px) and (orientation: landscape) {
+  .cx-hero { padding: .8rem 1rem; } .cx-mark { display: none; } .wheel { height: 200px; }
+  .modal, .card.modal { max-height: 96dvh; }
+}

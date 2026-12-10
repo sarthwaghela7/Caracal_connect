@@ -10,6 +10,8 @@ import { useAuth } from '../App.jsx'
 import { useChat } from '../meet/chat.jsx'
 import { dayLabel, fileSize, shortDate, timeOf } from '../meet/format.js'
 import { Avatar, GroupAvatar, colorFor } from '../components/Tile.jsx'
+import { Emblem } from '../components/Logo.jsx'
+import FilePreview, { FileGlyph } from '../components/FilePreview.jsx'
 
 const MAX_FILE = 25 * 1024 * 1024
 const ROOM_LINK = /https?:\/\/[^\s]+\/room\/([a-z]{3}-[a-z]{4}-[a-z]{3})/
@@ -173,26 +175,29 @@ function AddMembers({ conv, onClose }) {
 }
 
 // ---------- one message ----------
-function Message({ m, mine, group, first, last, read, term, flash, onImage, onJoin, onPin, onCopy }) {
+function Message({ m, mine, group, first, last, read, term, flash, onPreview, onJoin, onPin, onCopy }) {
+  const [tapped, setTapped] = useState(false)
   if (m.kind === 'system') {
     return <div data-mid={m.id} className="system-msg"><span>{m.text}</span></div>
   }
   const room = m.kind === 'text' && m.text.match(ROOM_LINK)
   return (
-    <div data-mid={m.id} className={`msg-row ${mine ? 'mine' : ''} ${first ? 'first' : ''} ${last ? 'last' : ''} ${flash ? 'flash' : ''} ${group ? 'in-group' : ''}`}>
+    <div data-mid={m.id} onClick={(e) => { if (!e.target.closest('a,button,input,textarea')) setTapped((v) => !v) }} className={`msg-row ${tapped ? 'actions-open' : ''} ${mine ? 'mine' : ''} ${first ? 'first' : ''} ${last ? 'last' : ''} ${flash ? 'flash' : ''} ${group ? 'in-group' : ''}`}>
       {group && !mine && <span className="msg-avatar">{last && <Avatar id={m.sender_id} name={m.sender_name} />}</span>}
       <div className={`bubble kind-${m.kind} ${room ? 'kind-invite' : ''} ${m.pinned_at ? 'is-pinned' : ''}`}>
         {group && !mine && first && <div className="sender" style={{ color: colorFor(m.sender_id) }}>{m.sender_name}</div>}
         {m.kind === 'image' && (
-          <button className="img-btn" onClick={() => onImage(m)}><img src={fileUrl(m.file.id)} alt={m.file.name} loading="lazy" /></button>
+          <button className="img-btn" onClick={() => onPreview(m)} aria-label={`Preview ${m.file.name}`}><img src={fileUrl(m.file.id)} alt={m.file.name} loading="lazy" /></button>
         )}
         {m.kind === 'file' && (
-          <a className="file-card" href={fileUrl(m.file.id, true)} download={m.file.name}>
-            <span className="file-icon"><FileText size={20} /></span>
-            <span className="grow ellipsis"><span className="ellipsis file-name"><Highlight text={m.file.name} term={term} /></span>
-              <span className="small file-meta">{fileSize(m.file.size)} · {m.file.name.split('.').pop()?.toUpperCase()}</span></span>
-            <Download size={18} />
-          </a>
+          <div className="file-card">
+            <button className="file-open" onClick={() => onPreview(m)} aria-label={`Preview ${m.file.name}`}>
+              <span className="file-icon"><FileGlyph file={m.file} size={20} /></span>
+              <span className="grow ellipsis"><span className="ellipsis file-name"><Highlight text={m.file.name} term={term} /></span>
+                <span className="small file-meta">{fileSize(m.file.size)} · {m.file.name.split('.').pop()?.toUpperCase()}</span></span>
+            </button>
+            <a className="icon-btn file-dl" href={fileUrl(m.file.id, true)} download={m.file.name} title="Download" aria-label={`Download ${m.file.name}`}><Download size={18} /></a>
+          </div>
         )}
         {room ? (
           <div className="invite">
@@ -322,7 +327,7 @@ function ChatView({ conv, jump, onBack, base }) {
   const [flash, setFlash] = useState(null)
   const [atBottom, setAtBottom] = useState(true)
   const [newBelow, setNewBelow] = useState(0)
-  const [lightbox, setLightbox] = useState(null)
+  const [preview, setPreview] = useState(null) // id of the attachment being previewed
   const [drawer, setDrawer] = useState(null) // info | pins | null
   const [pins, setPins] = useState([])
   const [pinIdx, setPinIdx] = useState(0)
@@ -528,6 +533,7 @@ function ChatView({ conv, jump, onBack, base }) {
     : group ? <span className="ellipsis">{conv.members.map((m) => (m.id === user.id ? 'You' : m.name.split(' ')[0])).join(', ')}{online ? ` · ${online} online` : ''}</span>
       : conv.online ? <span className="online-text">Online</span> : conv.other.email
 
+  const attachments = messages.filter((m) => m.file && m.kind !== 'system').map((m) => m.file)
   const rows = []
   messages.forEach((m, i) => {
     const prev = messages[i - 1]; const next = messages[i + 1]
@@ -600,7 +606,7 @@ function ChatView({ conv, jump, onBack, base }) {
             ? <div key={r.key} className="day-sep"><span>{r.day}</span></div>
             : <Message key={r.key} m={r.m} mine={r.m.sender_id === user.id && r.m.kind !== 'system'} group={group}
                 first={r.first} last={r.last} read={r.m.id <= readUpTo} term={searchOpen ? dsq : ''} flash={flash === r.m.id}
-                onImage={setLightbox} onJoin={(code) => nav(`/room/${code}`)} onPin={togglePin} onCopy={copyText} />)}
+                onPreview={(m) => setPreview(m.file.id)} onJoin={(code) => nav(`/room/${code}`)} onPin={togglePin} onCopy={copyText} />)}
           {uploads.map((u) => (
             <div key={u.key} className="msg-row mine first last">
               <div className="bubble kind-file uploading">
@@ -653,15 +659,8 @@ function ChatView({ conv, jump, onBack, base }) {
         onUnpin={togglePin} onAdd={() => setAdding(true)} />}
       {adding && <AddMembers conv={conv} onClose={() => setAdding(false)} />}
 
-      {lightbox && (
-        <div className="lightbox" onClick={() => setLightbox(null)}>
-          <div className="lightbox-bar" onClick={(e) => e.stopPropagation()}>
-            <span className="ellipsis">{lightbox.file.name}</span>
-            <a className="icon-btn light" href={fileUrl(lightbox.file.id, true)} download title="Download"><Download size={20} /></a>
-            <button className="icon-btn light" onClick={() => setLightbox(null)}><X size={20} /></button>
-          </div>
-          <img src={fileUrl(lightbox.file.id)} alt={lightbox.file.name} onClick={(e) => e.stopPropagation()} />
-        </div>
+      {preview && attachments.length > 0 && (
+        <FilePreview items={attachments} index={Math.max(0, attachments.findIndex((f) => f.id === preview))} onClose={() => setPreview(null)} />
       )}
     </section>
   )
@@ -784,7 +783,7 @@ export default function Chats({ kind = 'dm' }) {
       ) : (
         <section className="chat-view placeholder">
           <div className="chat-empty">
-            <img src="/emblem.svg" alt="" width="86" />
+            <Emblem size={64} />
             <h2>{groups ? 'Your groups' : 'Your messages'}</h2>
             <p className="muted">{groups
               ? 'Pick a group to catch up, or create one to bring people together. Pin important messages so nobody misses them.'

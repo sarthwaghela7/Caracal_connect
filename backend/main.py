@@ -30,6 +30,7 @@ import storage
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 MAX_UPLOAD = 25 * 1024 * 1024
+INLINE_MIMES = {"application/pdf", "text/plain", "text/csv", "text/markdown", "application/json"}
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 app = FastAPI(title="Connect")
@@ -752,9 +753,12 @@ def get_file(file_id: str, token: str = Query(default=""), download: int = 0):
     data = storage.get(row["id"])
     if data is None:
         raise HTTPException(404, "File not found")
-    disp = "attachment" if download or row["mime"] == "image/svg+xml" else "inline"
+    # Only types that can't run script are shown inline; everything else (html, svg, ...) is forced to download.
+    safe = row["mime"].split(";")[0].strip().lower() in INLINE_MIMES or row["mime"].startswith(("image/", "video/", "audio/")) and row["mime"] != "image/svg+xml"
+    disp = "inline" if safe and not download else "attachment"
     return Response(data, media_type=row["mime"],
-                    headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(row['name'])}"})
+                    headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(row['name'])}",
+                             "X-Content-Type-Options": "nosniff"})
 
 
 # ---------- ICE (STUN/TURN) ----------

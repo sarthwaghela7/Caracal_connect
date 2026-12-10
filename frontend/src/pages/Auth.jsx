@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth } from '../App.jsx'
 import Logo from '../components/Logo.jsx'
+import ThemeSwitcher from '../components/ThemeSwitcher.jsx'
 import { ArrowRight, Calendar, Check, MessageSquare, Video } from '../icons.jsx'
 
 function Field({ label, aside, icon, ...props }) {
@@ -64,6 +65,7 @@ export default function Auth({ mode = 'login' }) {
     <div className="au">
       <section className="au-form-side">
         <Logo size={30} />
+        <div className="au-theme"><ThemeSwitcher compact /></div>
         <form className="au-form" onSubmit={submit} key={mode}>
           <div className="au-head">
             <h2>{signup ? 'Create your account' : 'Welcome back'}</h2>

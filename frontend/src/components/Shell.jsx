@@ -4,6 +4,8 @@ import { Calendar, LogOut, MessageSquare, Users, Video } from '../icons.jsx'
 import { useAuth } from '../App.jsx'
 import { useChat } from '../meet/chat.jsx'
 import { Avatar } from './Tile.jsx'
+import Logo, { Emblem } from './Logo.jsx'
+import ThemeSwitcher from './ThemeSwitcher.jsx'
 
 function Profile({ collapsed }) {
   const { user, signOut } = useAuth()
@@ -22,6 +24,7 @@ function Profile({ collapsed }) {
               <Avatar id={user.id} name={user.name} size="md" />
               <div className="grow ellipsis"><b className="ellipsis">{user.name}</b><div className="muted small ellipsis">{user.email}</div></div>
             </div>
+            <div className="pop-section"><span className="section-title">Appearance</span><ThemeSwitcher /></div>
             <button className="pop-item" onClick={signOut}><LogOut size={18} /><div>Log out</div></button>
           </div>
         </>
@@ -56,7 +59,7 @@ export default function Shell() {
       <nav className="rail">
         <button className="rail-brand" onClick={toggle} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           data-tip={collapsed ? 'Expand sidebar' : undefined} title={collapsed ? undefined : 'Collapse sidebar'}>
-          <img src="/emblem.svg" alt="" /><span className="rail-label">Connect</span>
+          {collapsed ? <Emblem size={34} /> : <Logo size={26} />}
         </button>
         <Tab to="/meet" icon={Video} label="Meet" collapsed={collapsed} />
         <Tab to="/calendar" icon={Calendar} label="Calendar" collapsed={collapsed} />

@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Calendar, CalendarPlus, Check, ChevronLeft, ChevronRight, Clock, Copy, Keyboard, Link2, Lightning, Pencil, Plus, Video, X } from '../icons.jsx'
 import { api } from '../api.js'
 import { useAuth } from '../App.jsx'
+import { useChat } from '../meet/chat.jsx'
+import { Emblem } from '../components/Logo.jsx'
 import { addDays, fmtTime, linkFor, onDay, roomEnd, roomStart, sameDay, ScheduleModal, startOfDay } from '../meet/schedule.jsx'
 
 const CODE = /[a-z]{3}-[a-z]{4}-[a-z]{3}/
@@ -65,6 +67,24 @@ export function MeetingRow({ m, onEdit, onRemove }) {
 }
 
 function greeting(h) { return h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening' }
+const mood = (h) => (h < 5 ? '🌙' : h < 12 ? '☀️' : h < 17 ? '🌤️' : h < 20 ? '🌇' : '🌙')
+
+/** A ticking clock: seconds are what make the page feel alive. */
+function LiveClock() {
+  const [t, setT] = useState(new Date())
+  useEffect(() => { const id = setInterval(() => setT(new Date()), 1000); return () => clearInterval(id) }, [])
+  const hm = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  return <div className="cx-clock" aria-label="Current time"><b>{hm}</b><span className="cx-sec">{String(t.getSeconds()).padStart(2, '0')}</span></div>
+}
+
+function Stat({ icon, value, label, hot, onClick }) {
+  return (
+    <button className={`cx-stat ${hot ? 'hot' : ''}`} onClick={onClick}>
+      <span className="msym cx-stat-ico" aria-hidden="true">{icon}</span>
+      <b>{value}</b><small>{label}</small>
+    </button>
+  )
+}
 function until(ms) {
   const m = Math.round(ms / 60000)
   if (m <= 0) return 'now'
@@ -125,6 +145,7 @@ function HourWheel({ day, events, now, isToday, onJoin, onEdit, onRemove, onAdd 
 export default function Meet() {
   const nav = useNavigate()
   const { user } = useAuth()
+  const { unreadDm, unreadGroups } = useChat()
   const today = startOfDay(new Date())
   const [now, setNow] = useState(new Date())
   const [day, setDay] = useState(today)
@@ -163,16 +184,29 @@ export default function Meet() {
   const todayCount = onDay(rooms, today).filter((r) => roomEnd(r) > now).length
 
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i))
+  const weekCount = week.reduce((n, d) => n + onDay(rooms, d).length, 0)
   const focus = live || next
 
   return (
-    <div className="meet-page cx">
+    <div className="meet-page cx home-live">
       <section className="cx-left">
-        <p className="cx-date">{now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-        <h1 className="cx-hello">{greeting(now.getHours())},<br /><span className="accent">{user.name.split(' ')[0]}</span></h1>
-        <p className="muted cx-sub">
-          {todayCount ? `${todayCount} meeting${todayCount > 1 ? 's' : ''} still ahead today.` : 'Nothing else on the books today.'}
-        </p>
+        <div className="cx-hero">
+          <i className="orb o1" /><i className="orb o2" /><i className="orb o3" />
+          <Emblem size={120} className="cx-mark" />
+          <div className="cx-hero-top">
+            <p className="cx-date">{now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+            <LiveClock />
+          </div>
+          <h1 className="cx-hello">{greeting(now.getHours())},<br /><span className="accent">{user.name.split(' ')[0]}</span> <span className="wave" aria-hidden="true">{mood(now.getHours())}</span></h1>
+          <p className="cx-sub">
+            {todayCount ? `${todayCount} meeting${todayCount > 1 ? 's' : ''} still ahead today.` : 'Nothing else on the books today. A good time to catch up.'}
+          </p>
+          <div className="cx-stats">
+            <Stat icon="event" value={todayCount} label="Today" onClick={() => setDay(today)} hot={todayCount > 0} />
+            <Stat icon="date_range" value={weekCount} label="This week" onClick={() => nav('/calendar')} />
+            <Stat icon="mark_chat_unread" value={unreadDm + unreadGroups} label="Unread" onClick={() => nav('/chats')} hot={unreadDm + unreadGroups > 0} />
+          </div>
+        </div>
 
         <div className={`up-card ${live ? 'is-live' : ''}`}>
           {focus ? <>
@@ -194,9 +228,9 @@ export default function Meet() {
         </div>
 
         <div className="cx-actions">
-          <button className="cx-act main" onClick={startNow}><Lightning size={20} /><b>Start now</b><small>Instant room</small></button>
-          <button className="cx-act" onClick={() => setSched({})}><CalendarPlus size={20} /><b>Schedule</b><small>Pick a time</small></button>
-          <button className="cx-act" onClick={linkLater}><Link2 size={20} /><b>Get a link</b><small>Use it later</small></button>
+          <button className="cx-act main" onClick={startNow}><span className="cx-ico"><Lightning size={20} /></span><b>Start now</b><small>Instant room</small></button>
+          <button className="cx-act c2" onClick={() => setSched({})}><span className="cx-ico"><CalendarPlus size={20} /></span><b>Schedule</b><small>Pick a time</small></button>
+          <button className="cx-act c3" onClick={linkLater}><span className="cx-ico"><Link2 size={20} /></span><b>Get a link</b><small>Use it later</small></button>
         </div>
 
         <form className="cx-join" onSubmit={join}>

@@ -3,8 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Connect</title>
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Caracal Connect</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      /* apply the saved theme before first paint (no flash) */
+      (function () {
+        try {
+          var p = localStorage.getItem("theme"); if (["light", "dark", "black", "system"].indexOf(p) < 0) p = "system";
+          var t = p === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : p;
+          document.documentElement.dataset.theme = t;
+          document.documentElement.style.colorScheme = t === "light" ? "light" : "dark";
+        } catch (e) {}
+      })();
+    </script>
     <meta name="theme-color" content="#f7f3ec" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
