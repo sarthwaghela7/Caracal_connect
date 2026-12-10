@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowDown, ArrowLeft, Check, CheckCheck, ChevronDown, ChevronRight, ChevronUp, Copy, Download, FileText,
   Image as ImageIcon, Info, LogOut, Paperclip, Pencil, Pin, PinOff, Search, SendHorizontal, UploadCloud,
-  UserPlus, Users, Video, X,
+  UserPlus, Users, Video, X, Star, SmilePlus, Photos,
 } from '../icons.jsx'
 import { api, fileUrl, upload } from '../api.js'
 import { useAuth } from '../App.jsx'
@@ -175,8 +175,11 @@ function AddMembers({ conv, onClose }) {
 }
 
 // ---------- one message ----------
-function Message({ m, mine, group, first, last, read, term, flash, onPreview, onJoin, onPin, onCopy }) {
+const EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉', '👀']
+
+function Message({ m, mine, uid, group, first, last, read, term, flash, onPreview, onJoin, onPin, onCopy, onReact, onStar }) {
   const [tapped, setTapped] = useState(false)
+  const [picker, setPicker] = useState(false)
   if (m.kind === 'system') {
     return <div data-mid={m.id} className="system-msg"><span>{m.text}</span></div>
   }
@@ -184,7 +187,7 @@ function Message({ m, mine, group, first, last, read, term, flash, onPreview, on
   return (
     <div data-mid={m.id} onClick={(e) => { if (!e.target.closest('a,button,input,textarea')) setTapped((v) => !v) }} className={`msg-row ${tapped ? 'actions-open' : ''} ${mine ? 'mine' : ''} ${first ? 'first' : ''} ${last ? 'last' : ''} ${flash ? 'flash' : ''} ${group ? 'in-group' : ''}`}>
       {group && !mine && <span className="msg-avatar">{last && <Avatar id={m.sender_id} name={m.sender_name} />}</span>}
-      <div className={`bubble kind-${m.kind} ${room ? 'kind-invite' : ''} ${m.pinned_at ? 'is-pinned' : ''}`}>
+      <div className={`bubble kind-${m.kind} ${room ? 'kind-invite' : ''} ${m.pinned_at ? 'is-pinned' : ''} ${m.starred ? 'is-starred' : ''}`}>
         {group && !mine && first && <div className="sender" style={{ color: colorFor(m.sender_id) }}>{m.sender_name}</div>}
         {m.kind === 'image' && (
           <button className="img-btn" onClick={() => onPreview(m)} aria-label={`Preview ${m.file.name}`}><img src={fileUrl(m.file.id)} alt={m.file.name} loading="lazy" /></button>
@@ -206,18 +209,36 @@ function Message({ m, mine, group, first, last, read, term, flash, onPreview, on
             <button className="btn small primary" onClick={() => onJoin(room[1])}>Join</button>
           </div>
         ) : m.text && <div className="text"><RichText text={m.text} term={term} /></div>}
-        <span className="meta">{m.pinned_at && <Pin size={11} className="pin-mark" />}{timeOf(m.created_at)}{mine && (read ? <CheckCheck size={14} className="read" /> : <Check size={14} />)}</span>
+        {m.reactions?.length > 0 && (
+          <div className="reacts">
+            {m.reactions.map((r) => (
+              <button key={r.emoji} className={`react ${r.user_ids.includes(uid) ? 'me' : ''}`} onClick={() => onReact(m, r.emoji)}
+                title={r.user_ids.includes(uid) ? 'Click to remove your reaction' : 'React'}>
+                <span>{r.emoji}</span><b>{r.user_ids.length}</b>
+              </button>
+            ))}
+          </div>
+        )}
+        <span className="meta">{m.starred && <Star size={11} className="star-mark" />}{m.pinned_at && <Pin size={11} className="pin-mark" />}{timeOf(m.created_at)}{mine && (read ? <CheckCheck size={14} className="read" /> : <Check size={14} />)}</span>
       </div>
       <div className="msg-actions">
+        <button onClick={() => setPicker((v) => !v)} title="React" aria-label="React"><SmilePlus size={15} /></button>
+        <button onClick={() => onStar(m)} title={m.starred ? 'Unstar' : 'Star message'} className={m.starred ? 'on' : ''}><Star size={15} className={m.starred ? 'filled' : ''} /></button>
         <button onClick={() => onPin(m)} title={m.pinned_at ? 'Unpin' : 'Pin message'}>{m.pinned_at ? <PinOff size={15} /> : <Pin size={15} />}</button>
         {m.text && <button onClick={() => onCopy(m)} title="Copy text"><Copy size={15} /></button>}
+        {picker && (
+          <div className="emoji-pop" onMouseLeave={() => setPicker(false)}>
+            {EMOJI.map((e) => <button key={e} onClick={() => { setPicker(false); setTapped(false); onReact(m, e) }}>{e}</button>)}
+          </div>
+        )}
       </div>
     </div>
   )
 }
 
 // ---------- side drawer: info + pins ----------
-function Drawer({ conv, mode, setMode, pins, onJump, onUnpin, onAdd }) {
+function Drawer({ conv, mode, setMode, pins, stars, media, onPreview, onUnstar, onJump, onUnpin, onAdd }) {
+  const [mtab, setMtab] = useState('media')
   const { user } = useAuth()
   const chat = useChat()
   const nav = useNavigate()
@@ -247,12 +268,48 @@ function Drawer({ conv, mode, setMode, pins, onJump, onUnpin, onAdd }) {
   return (
     <aside className="drawer">
       <div className="drawer-head">
-        {mode === 'pins' && <button className="icon-btn" onClick={() => setMode('info')}><ArrowLeft size={18} /></button>}
-        <b className="grow">{mode === 'pins' ? `Pinned messages (${pins.length})` : group ? 'Group info' : 'Contact info'}</b>
+        {mode !== 'info' && <button className="icon-btn" onClick={() => setMode('info')}><ArrowLeft size={18} /></button>}
+        <b className="grow">{mode === 'pins' ? `Pinned messages (${pins.length})` : mode === 'starred' ? `Starred messages (${stars.length})` : mode === 'media' ? 'Media and files' : group ? 'Group info' : 'Contact info'}</b>
         <button className="icon-btn" onClick={() => setMode(null)}><X size={18} /></button>
       </div>
 
-      {mode === 'pins' ? (
+      {mode === 'starred' ? (
+        <div className="drawer-scroll">
+          {stars.length === 0 && <p className="muted small center-text">No starred messages yet. Tap the star on a message to save it here. Only you can see your stars.</p>}
+          {stars.map((p) => (
+            <div key={p.id} className="pin-card" onClick={() => onJump(p.id)}>
+              <div className="row between"><b className="small" style={{ color: colorFor(p.sender_id) }}>{p.sender_name}</b>
+                <span className="small muted">{shortDate(p.created_at)}</span></div>
+              <div className="pin-text">{p.kind !== 'text' && <Paperclip size={13} />} {snippet(p)}</div>
+              <button className="link small" onClick={(e) => { e.stopPropagation(); onUnstar(p) }}><Star size={13} /> Unstar</button>
+            </div>
+          ))}
+        </div>
+      ) : mode === 'media' ? (
+        <div className="drawer-scroll">
+          <div className="media-tabs" role="tablist">
+            <button role="tab" aria-selected={mtab === 'media'} className={mtab === 'media' ? 'on' : ''} onClick={() => setMtab('media')}>Photos ({media.filter((m) => m.kind === 'image').length})</button>
+            <button role="tab" aria-selected={mtab === 'files'} className={mtab === 'files' ? 'on' : ''} onClick={() => setMtab('files')}>Files ({media.filter((m) => m.kind !== 'image').length})</button>
+          </div>
+          {mtab === 'media' ? (
+            media.some((m) => m.kind === 'image') ? (
+              <div className="media-grid">
+                {media.filter((m) => m.kind === 'image').map((m) => (
+                  <button key={m.id} onClick={() => onPreview(m)} title={m.file.name}><img src={fileUrl(m.file.id)} alt={m.file.name} loading="lazy" /></button>
+                ))}
+              </div>
+            ) : <p className="muted small center-text">No photos shared yet.</p>
+          ) : (
+            media.some((m) => m.kind !== 'image') ? media.filter((m) => m.kind !== 'image').map((m) => (
+              <div key={m.id} className="drawer-row media-file" role="button" tabIndex={0} onClick={() => onPreview(m)}>
+                <span className="file-icon"><FileGlyph file={m.file} size={18} /></span>
+                <span className="grow ellipsis"><span className="ellipsis file-name">{m.file.name}</span>
+                  <span className="small muted">{fileSize(m.file.size)} · {shortDate(m.created_at)}</span></span>
+              </div>
+            )) : <p className="muted small center-text">No files shared yet.</p>
+          )}
+        </div>
+      ) : mode === 'pins' ? (
         <div className="drawer-scroll">
           {pins.length === 0 && <p className="muted small center-text">No pinned messages yet. Hover a message and click the pin to keep it here.</p>}
           {pins.map((p) => (
@@ -282,6 +339,14 @@ function Drawer({ conv, mode, setMode, pins, onJump, onUnpin, onAdd }) {
           </div>
           {error && <p className="error small">{error}</p>}
 
+          <button className="drawer-row" onClick={() => setMode('media')}>
+            <span className="file-icon"><Photos size={18} /></span><span className="grow">Media and files</span>
+            <span className="muted small">{media.length}</span><ChevronRight size={16} className="muted" />
+          </button>
+          <button className="drawer-row" onClick={() => setMode('starred')}>
+            <span className="file-icon"><Star size={18} /></span><span className="grow">Starred messages</span>
+            <span className="muted small">{stars.length}</span><ChevronRight size={16} className="muted" />
+          </button>
           <button className="drawer-row" onClick={() => setMode('pins')}>
             <span className="file-icon"><Pin size={18} /></span><span className="grow">Pinned messages</span>
             <span className="muted small">{pins.length}</span><ChevronRight size={16} className="muted" />
@@ -330,6 +395,8 @@ function ChatView({ conv, jump, onBack, base }) {
   const [preview, setPreview] = useState(null) // id of the attachment being previewed
   const [drawer, setDrawer] = useState(null) // info | pins | null
   const [pins, setPins] = useState([])
+  const [stars, setStars] = useState([])
+  const [media, setMedia] = useState([])
   const [pinIdx, setPinIdx] = useState(0)
   const [adding, setAdding] = useState(false)
   const [notice, setNotice] = useState('')
@@ -390,6 +457,23 @@ function ChatView({ conv, jump, onBack, base }) {
   }, [conv.id])
 
   useEffect(() => { if (!loading && jump?.conv === conv.id) jumpTo(jump.id) }, [loading, jump])
+  useEffect(() => {
+    if (!drawer) return
+    api(`/conversations/${conv.id}/starred`).then(setStars).catch(() => {})
+    api(`/conversations/${conv.id}/media`).then(setMedia).catch(() => {})
+  }, [drawer, conv.id, messages.length])
+
+  // Ctrl/Cmd+F searches inside the chat instead of the browser page
+  useEffect(() => {
+    const h = (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault(); setSearchOpen(true)
+        setTimeout(() => document.querySelector('.chat-search input')?.select(), 0)
+      }
+    }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [])
 
   useEffect(() => chat.subscribe((m) => {
     if (m.type === 'message' && m.message.conv_id === conv.id) {
@@ -402,6 +486,8 @@ function ChatView({ conv, jump, onBack, base }) {
       typingTimers.current[m.id] = setTimeout(() => setTyping((t) => { const n = { ...t }; delete n[m.id]; return n }), 3500)
     } else if (m.type === 'read' && m.conv_id === conv.id) {
       setReads((r) => ({ ...r, [m.id]: Math.max(r[m.id] || 0, m.message_id) }))
+    } else if (m.type === 'reaction' && m.conv_id === conv.id) {
+      setMessages((ms) => ms.map((x) => (x.id === m.message_id ? { ...x, reactions: m.reactions } : x)))
     } else if (m.type === 'pin' && m.message.conv_id === conv.id) {
       const pm = m.message
       setMessages((ms) => ms.map((x) => (x.id === pm.id ? { ...x, pinned_at: pm.pinned_at, pinned_by: pm.pinned_by } : x)))
@@ -460,6 +546,19 @@ function ChatView({ conv, jump, onBack, base }) {
 
   const togglePin = async (m) => {
     try { await api(`/conversations/${conv.id}/messages/${m.id}/pin`, { method: 'POST', body: { pinned: !m.pinned_at } }) }
+    catch (e) { setError(e.message) }
+  }
+  const patchMsg = (id, patch) => setMessages((ms) => ms.map((x) => (x.id === id ? { ...x, ...patch } : x)))
+  const toggleStar = async (m) => {
+    const starred = !m.starred
+    patchMsg(m.id, { starred })
+    try {
+      await api(`/conversations/${conv.id}/messages/${m.id}/star`, { method: 'POST', body: { starred } })
+      setStars((ss) => (starred ? [{ ...m, starred: true }, ...ss.filter((x) => x.id !== m.id)] : ss.filter((x) => x.id !== m.id)))
+    } catch (e) { patchMsg(m.id, { starred: !starred }); setError(e.message) }
+  }
+  const react = async (m, emoji) => {
+    try { await api(`/conversations/${conv.id}/messages/${m.id}/react`, { method: 'POST', body: { emoji } }) }
     catch (e) { setError(e.message) }
   }
   const copyText = async (m) => { await navigator.clipboard.writeText(m.text); flashNotice('Copied to clipboard') }
@@ -533,7 +632,9 @@ function ChatView({ conv, jump, onBack, base }) {
     : group ? <span className="ellipsis">{conv.members.map((m) => (m.id === user.id ? 'You' : m.name.split(' ')[0])).join(', ')}{online ? ` · ${online} online` : ''}</span>
       : conv.online ? <span className="online-text">Online</span> : conv.other.email
 
-  const attachments = messages.filter((m) => m.file && m.kind !== 'system').map((m) => m.file)
+  const loadedFiles = messages.filter((m) => m.file && m.kind !== 'system').map((m) => m.file)
+  const mediaFiles = [...media].reverse().map((m) => m.file)
+  const attachments = mediaFiles.some((f) => f.id === preview) ? mediaFiles : loadedFiles
   const rows = []
   messages.forEach((m, i) => {
     const prev = messages[i - 1]; const next = messages[i + 1]
@@ -558,7 +659,7 @@ function ChatView({ conv, jump, onBack, base }) {
               <div className="small muted ellipsis">{subtitle}</div>
             </div>
           </button>
-          <button className={`icon-btn ${searchOpen ? 'active' : ''}`} onClick={() => { setSearchOpen(!searchOpen); setSq('') }} title="Search in chat"><Search size={19} /></button>
+          <button className={`icon-btn ${searchOpen ? 'active' : ''}`} onClick={() => { setSearchOpen(!searchOpen); setSq('') }} title="Search in chat (Ctrl+F)"><Search size={19} /></button>
           <button className="icon-btn" onClick={startCall} title="Start a video call"><Video size={20} /></button>
           <button className={`icon-btn ${drawer ? 'active' : ''}`} onClick={() => setDrawer(drawer ? null : 'info')} title={group ? 'Group info' : 'Contact info'}>
             {group ? <Users size={19} /> : <Info size={19} />}
@@ -604,7 +705,7 @@ function ChatView({ conv, jump, onBack, base }) {
           {hasMore && !loading && <div className="load-more small muted">Scroll up for older messages</div>}
           {rows.map((r) => r.day
             ? <div key={r.key} className="day-sep"><span>{r.day}</span></div>
-            : <Message key={r.key} m={r.m} mine={r.m.sender_id === user.id && r.m.kind !== 'system'} group={group}
+            : <Message key={r.key} uid={user.id} onReact={react} onStar={toggleStar} m={r.m} mine={r.m.sender_id === user.id && r.m.kind !== 'system'} group={group}
                 first={r.first} last={r.last} read={r.m.id <= readUpTo} term={searchOpen ? dsq : ''} flash={flash === r.m.id}
                 onPreview={(m) => setPreview(m.file.id)} onJoin={(code) => nav(`/room/${code}`)} onPin={togglePin} onCopy={copyText} />)}
           {uploads.map((u) => (
@@ -654,7 +755,8 @@ function ChatView({ conv, jump, onBack, base }) {
         )}
       </div>
 
-      {drawer && <Drawer conv={conv} mode={drawer} setMode={setDrawer} pins={pins}
+      {drawer && <Drawer conv={conv} mode={drawer} setMode={setDrawer} pins={pins} stars={stars} media={media} onPreview={(m) => setPreview(m.file.id)}
+        onUnstar={toggleStar}
         onJump={(id) => { jumpTo(id); if (matchMedia('(max-width: 1100px)').matches) setDrawer(null) }}
         onUnpin={togglePin} onAdd={() => setAdding(true)} />}
       {adding && <AddMembers conv={conv} onClose={() => setAdding(false)} />}

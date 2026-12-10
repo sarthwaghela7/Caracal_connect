@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, Navigate, useLocation } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth } from '../App.jsx'
 import Logo from '../components/Logo.jsx'
@@ -15,10 +15,12 @@ function Field({ label, aside, icon, ...props }) {
   )
 }
 
-function Showcase() {
+function Showcase({ onGo }) {
   return (
     <div className="au-show">
       <div className="au-orb o1" /><div className="au-orb o2" /><div className="au-orb o3" />
+      <div className="au-m au-m-top"><Logo size={40} /></div>
+      <div className="au-stage">
       <div className="au-float f1">
         <div className="f-call">
           {['#e5781c', '#3f7d5c', '#6b5fd0', '#c2452d'].map((c, i) => <span key={i} style={{ background: c }}>{'ASMR'[i]}</span>)}
@@ -30,6 +32,7 @@ function Showcase() {
         <div className="f-bubble out">Done, invite updated 👍</div>
       </div>
       <div className="au-float f3"><b>10:00</b><span>Standup · 15 min</span></div>
+      </div>
       <div className="au-copy">
         <h1>Talk, plan and <span className="accent">meet</span>,<br />without the tab juggling.</h1>
         <ul>
@@ -37,7 +40,12 @@ function Showcase() {
           <li><Video size={18} /> Video meetings with a waiting room</li>
           <li><Calendar size={18} /> A calendar that joins in one click</li>
         </ul>
+        <div className="au-m au-cta">
+          <button className="btn primary au-submit" onClick={() => onGo('/login')}>Log in <ArrowRight size={18} /></button>
+          <button className="btn au-ghost" onClick={() => onGo('/signup')}>Create account</button>
+        </div>
       </div>
+      <div className="au-m au-m-theme"><span>Appearance</span><ThemeSwitcher compact /></div>
     </div>
   )
 }
@@ -45,11 +53,15 @@ function Showcase() {
 export default function Auth({ mode = 'login' }) {
   const { user, signIn } = useAuth()
   const loc = useLocation()
+  const nav = useNavigate()
   const [form, setForm] = useState({ name: '', email: '', password: '' })
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const signup = mode === 'signup'
+  // On phones the first thing people see is the landing page; the form comes after tapping Log in / Create account.
+  const welcome = !loc.state?.skip
+  const go = (path) => nav(path, { state: { ...loc.state, skip: true } })
 
   if (user) return <Navigate to={loc.state?.from || '/meet'} replace />
 
@@ -62,10 +74,10 @@ export default function Auth({ mode = 'login' }) {
   const field = (k) => ({ value: form[k], onChange: (e) => setForm({ ...form, [k]: e.target.value }) })
 
   return (
-    <div className="au">
+    <div className={`au ${welcome ? 'welcome' : 'in-form'}`}>
       <section className="au-form-side">
-        <Logo size={30} />
-        <div className="au-theme"><ThemeSwitcher compact /></div>
+        <div className="au-topbar"><Logo size={46} />
+          <button type="button" className="au-back" onClick={() => nav(mode === 'signup' ? '/signup' : '/login', { state: { ...loc.state, skip: false } })}>← Back</button></div>
         <form className="au-form" onSubmit={submit} key={mode}>
           <div className="au-head">
             <h2>{signup ? 'Create your account' : 'Welcome back'}</h2>
@@ -81,8 +93,8 @@ export default function Auth({ mode = 'login' }) {
             {busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'} {!busy && <ArrowRight size={18} />}
           </button>
           <p className="au-switch muted">
-            {signup ? <>Already have an account? <Link to="/login" state={loc.state}>Log in</Link></>
-              : <>New to Connect? <Link to="/signup" state={loc.state}>Create an account</Link></>}
+            {signup ? <>Already have an account? <Link to="/login" state={{ ...loc.state, skip: true }}>Log in</Link></>
+              : <>New to Connect? <Link to="/signup" state={{ ...loc.state, skip: true }}>Create an account</Link></>}
           </p>
         </form>
         <div className="au-foot">
@@ -90,7 +102,7 @@ export default function Auth({ mode = 'login' }) {
           <span className="muted small">© {new Date().getFullYear()} Connect</span>
         </div>
       </section>
-      <Showcase />
+      <Showcase onGo={go} />
     </div>
   )
 }

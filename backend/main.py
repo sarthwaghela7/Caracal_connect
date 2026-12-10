@@ -157,8 +157,19 @@ SCHEMA = [
         user_id TEXT NOT NULL REFERENCES users(id),
         last_read BIGINT NOT NULL DEFAULT 0,
         PRIMARY KEY (conv_id, user_id))""",
+    """CREATE TABLE IF NOT EXISTS reactions (
+        message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        emoji TEXT NOT NULL,
+        created_at DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (message_id, user_id, emoji))""",
+    """CREATE TABLE IF NOT EXISTS stars (
+        message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        created_at DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (message_id, user_id))""",
 ]
-TABLES = ["users", "tokens", "rooms", "conversations", "conv_members", "files", "messages", "reads"]
+TABLES = ["reactions", "stars", "users", "tokens", "rooms", "conversations", "conv_members", "files", "messages", "reads"]
 
 
 def init_db() -> None:
@@ -388,6 +399,30 @@ MSG_SELECT = """SELECT m.*, f.name AS f_name, f.mime AS f_mime, f.size AS f_size
                 FROM messages m LEFT JOIN files f ON f.id = m.file_id"""
 
 
+def reactions_for(c: Conn, ids: List[int]) -> Dict[int, List[dict]]:
+    out: Dict[int, Dict[str, List[str]]] = {}
+    if not ids:
+        return {}
+    ph = ",".join("?" * len(ids))
+    for r in c.execute(f"SELECT message_id, emoji, user_id FROM reactions WHERE message_id IN ({ph}) ORDER BY created_at", tuple(ids)).fetchall():
+        out.setdefault(r["message_id"], {}).setdefault(r["emoji"], []).append(r["user_id"])
+    return {k: [{"emoji": e, "user_ids": u} for e, u in v.items()] for k, v in out.items()}
+
+
+def decorate(c: Conn, msgs: List[dict], uid: Optional[str]) -> List[dict]:
+    """Add reactions (shared) and the viewer's own starred flag."""
+    ids = [m["id"] for m in msgs]
+    rx = reactions_for(c, ids)
+    starred = set()
+    if uid and ids:
+        ph = ",".join("?" * len(ids))
+        starred = {r["message_id"] for r in c.execute(f"SELECT message_id FROM stars WHERE user_id=? AND message_id IN ({ph})", (uid, *ids)).fetchall()}
+    for m in msgs:
+        m["reactions"] = rx.get(m["id"], [])
+        m["starred"] = m["id"] in starred
+    return msgs
+
+
 def members_out(c: Conn, conv_id: str) -> List[dict]:
     rows = c.execute(
         """SELECT u.id, u.name, u.email, m.role FROM conv_members m JOIN users u ON u.id = m.user_id
@@ -610,6 +645,8 @@ def get_messages(conv_id: str, before: Optional[int] = None, limit: int = 50, us
     msgs = []
     for r in reversed(rows):
         m = message_out(r); m["sender_name"] = name_of.get(r["sender_id"], "Former member"); msgs.append(m)
+    with db() as c:
+        decorate(c, msgs, user["id"])
     return {"messages": msgs, "has_more": len(rows) == limit}
 
 
@@ -679,6 +716,84 @@ def list_pins(conv_id: str, user: dict = Depends(current_user)):
         raise HTTPException(404, "Chat not found")
     with db() as c:
         rows = c.execute(MSG_SELECT + " WHERE m.conv_id=? AND m.pinned_at IS NOT NULL ORDER BY m.pinned_at DESC", (conv_id,)).fetchall()
+        out = []
+        for r in rows:
+            m = message_out(r)
+            m["sender_name"] = c.execute("SELECT name FROM users WHERE id=?", (r["sender_id"],)).fetchone()["name"]
+            out.append(m)
+    return out
+
+
+ALLOWED_EMOJI = {"👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "👀"}
+
+
+class ReactIn(BaseModel):
+    emoji: str
+
+
+@app.post("/api/conversations/{conv_id}/messages/{msg_id}/react")
+async def react_message(conv_id: str, msg_id: int, body: ReactIn, user: dict = Depends(current_user)):
+    """Toggle the caller's reaction; pushes the message's full reaction list to every member."""
+    if not conv_for(conv_id, user["id"]):
+        raise HTTPException(404, "Chat not found")
+    if body.emoji not in ALLOWED_EMOJI:
+        raise HTTPException(400, "Unsupported reaction")
+    with db() as c:
+        row = c.execute("SELECT kind FROM messages WHERE id=? AND conv_id=?", (msg_id, conv_id)).fetchone()
+        if not row or row["kind"] == "system":
+            raise HTTPException(404, "Message not found")
+        had = c.execute("SELECT 1 FROM reactions WHERE message_id=? AND user_id=? AND emoji=?", (msg_id, user["id"], body.emoji)).fetchone()
+        if had:
+            c.execute("DELETE FROM reactions WHERE message_id=? AND user_id=? AND emoji=?", (msg_id, user["id"], body.emoji))
+        else:
+            c.execute("INSERT INTO reactions VALUES (?,?,?,?)", (msg_id, user["id"], body.emoji, time.time()))
+        rx = reactions_for(c, [msg_id]).get(msg_id, [])
+    await users_hub.push_many(member_ids(conv_id), {"type": "reaction", "conv_id": conv_id, "message_id": msg_id, "reactions": rx})
+    return {"reactions": rx}
+
+
+class StarIn(BaseModel):
+    starred: bool
+
+
+@app.post("/api/conversations/{conv_id}/messages/{msg_id}/star")
+def star_message(conv_id: str, msg_id: int, body: StarIn, user: dict = Depends(current_user)):
+    """Stars are private to the person who set them."""
+    if not conv_for(conv_id, user["id"]):
+        raise HTTPException(404, "Chat not found")
+    with db() as c:
+        row = c.execute("SELECT kind FROM messages WHERE id=? AND conv_id=?", (msg_id, conv_id)).fetchone()
+        if not row or row["kind"] == "system":
+            raise HTTPException(404, "Message not found")
+        if body.starred:
+            c.execute("INSERT INTO stars VALUES (?,?,?) ON CONFLICT DO NOTHING", (msg_id, user["id"], time.time()))
+        else:
+            c.execute("DELETE FROM stars WHERE message_id=? AND user_id=?", (msg_id, user["id"]))
+    return {"starred": body.starred}
+
+
+@app.get("/api/conversations/{conv_id}/starred")
+def list_starred(conv_id: str, user: dict = Depends(current_user)):
+    if not conv_for(conv_id, user["id"]):
+        raise HTTPException(404, "Chat not found")
+    with db() as c:
+        rows = c.execute(MSG_SELECT + " JOIN stars s ON s.message_id = m.id WHERE m.conv_id=? AND s.user_id=? ORDER BY s.created_at DESC",
+                         (conv_id, user["id"])).fetchall()
+        out = []
+        for r in rows:
+            m = message_out(r)
+            m["sender_name"] = c.execute("SELECT name FROM users WHERE id=?", (r["sender_id"],)).fetchone()["name"]
+            out.append(m)
+        return decorate(c, out, user["id"])
+
+
+@app.get("/api/conversations/{conv_id}/media")
+def list_media(conv_id: str, user: dict = Depends(current_user)):
+    """Every attachment in the chat, newest first."""
+    if not conv_for(conv_id, user["id"]):
+        raise HTTPException(404, "Chat not found")
+    with db() as c:
+        rows = c.execute(MSG_SELECT + " WHERE m.conv_id=? AND m.file_id IS NOT NULL ORDER BY m.id DESC LIMIT 500", (conv_id,)).fetchall()
         out = []
         for r in rows:
             m = message_out(r)

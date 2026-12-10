@@ -1,3 +1,4 @@
+import ThemeSwitcher from '../components/ThemeSwitcher.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowRight, Calendar, CalendarPlus, Check, ChevronLeft, ChevronRight, Clock, Copy, Keyboard, Link2, Lightning, Pencil, Plus, Video, X } from '../icons.jsx'
@@ -189,6 +190,7 @@ export default function Meet() {
 
   return (
     <div className="meet-page cx home-live">
+      <div className="meet-theme"><ThemeSwitcher compact /></div>
       <section className="cx-left">
         <div className="cx-hero">
           <i className="orb o1" /><i className="orb o2" /><i className="orb o3" />

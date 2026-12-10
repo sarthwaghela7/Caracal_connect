@@ -136,3 +136,7 @@ html[data-theme="black"] .theme-switch button.on .theme-ico { color: #fff; }
 .pop-section { padding: .5rem .65rem .4rem; display: grid; gap: .45rem; }
 .pop-section > .section-title { margin: 0; padding: 0; }
 .au-theme { position: absolute; top: 1.4rem; right: clamp(1rem, 4vw, 2rem); z-index: 5; }
+
+/* theme switcher lives at the top right of the Meet page */
+.meet-page { position: relative; }
+.meet-theme { position: absolute; top: 1rem; right: 1.25rem; z-index: 6; }

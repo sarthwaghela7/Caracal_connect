@@ -151,3 +151,43 @@ button, a, input, textarea, select { touch-action: manipulation; }
   .cx-hero { padding: .8rem 1rem; } .cx-mark { display: none; } .wheel { height: 200px; }
   .modal, .card.modal { max-height: 96dvh; }
 }
+
+@media (max-width: 960px) {
+  .meet-theme { position: static; grid-column: 1 / -1; justify-self: end; margin-bottom: -.3rem; }
+}
+
+@media (max-width: 760px) { .emoji-pop { left: 0; } .msg-row.mine .emoji-pop { right: 0; } .emoji-pop button { width: 38px; height: 38px; } }
+
+/* ===== Mobile landing: showcase first, then Log in / Create account ===== */
+.au-m { display: none; }
+.au-stage { display: contents; }
+.au-back { display: none; }
+@media (max-width: 900px) {
+  .au.welcome .au-form-side { display: none; }
+  .au.in-form .au-show { display: none; }
+  .au.welcome .au-show { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; margin: 0; border-radius: 0; border: 0;
+    min-height: 100vh; min-height: 100dvh; padding: calc(1.2rem + env(safe-area-inset-top)) 1.25rem calc(1rem + env(safe-area-inset-bottom)); gap: 1.1rem; }
+  .au-m { display: flex; position: relative; z-index: 2; }
+  .au-m-top { justify-content: flex-start; }
+  .au-stage { display: block; position: relative; height: 300px; flex: none; z-index: 1; }
+  .au-stage .au-float.f1 { top: 0; left: 0; width: 200px; }
+  .au-stage .au-float.f3 { top: 6px; right: 0; }
+  .au-stage .au-float.f2 { top: 178px; right: 0; width: 215px; }
+  .au.welcome .au-copy { margin-top: auto; }
+  .au.welcome .au-copy h1 { font-size: clamp(2rem, 9vw, 2.6rem); }
+  .au-cta { display: grid; grid-template-columns: 1fr; gap: .6rem; margin-top: 1.4rem; }
+  .au-cta .btn { width: 100%; min-height: 50px; justify-content: center; font-size: 1rem; }
+  .au-ghost { background: color-mix(in srgb, var(--surface) 60%, transparent); border: 1px solid var(--line-strong); color: var(--text); font-weight: 600; }
+  .au-m-theme { align-items: center; justify-content: space-between; gap: .6rem; font-size: .78rem; color: var(--muted); margin-top: .4rem; }
+  .au-topbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+  .au-back { display: inline-flex; border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 600; font-size: .9rem; padding: .5rem .25rem; cursor: pointer; }
+}
+
+/* profile popup on phones: always above the page, with a dimmed backdrop and a solid card */
+@media (max-width: 760px) {
+  .rail { z-index: 60; }
+  .rail .pop-bg { z-index: 61; background: rgba(0,0,0,.38); }
+  .rail .pop.profile-pop, .shell.rail-collapsed .rail .pop.profile-pop { z-index: 62; background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: .6rem; box-shadow: 0 24px 60px -12px rgba(0,0,0,.45); }
+  .profile-head { padding: .6rem .5rem .8rem; }
+  .pop-item { min-height: 48px; }
+}
