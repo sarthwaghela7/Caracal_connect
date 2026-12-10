@@ -72,7 +72,55 @@ function until(ms) {
   const h = Math.floor(m / 60), r = m % 60
   return h < 24 ? `in ${h}h${r ? ` ${r}m` : ''}` : `in ${Math.round(h / 24)} day${h >= 36 ? 's' : ''}`
 }
-const SLOT = 17 // px per hour: the whole day fits without scrolling
+const ROW = 56 // px per hour row; 5 rows are visible
+
+function HourWheel({ day, events, now, isToday, onJoin, onEdit, onRemove, onAdd }) {
+  const ref = useRef()
+  const [center, setCenter] = useState(0)
+  const byHour = (h) => events.filter((m) => roomStart(m).getHours() === h)
+  useEffect(() => {
+    const first = events.length ? roomStart(events[0]).getHours() : isToday ? now.getHours() : 9
+    setCenter(first)
+    const id = requestAnimationFrame(() => { if (ref.current) ref.current.scrollTop = first * ROW })
+    return () => cancelAnimationFrame(id)
+  }, [day.getTime()])
+  const onScroll = () => setCenter(Math.max(0, Math.min(23, Math.round(ref.current.scrollTop / ROW))))
+  const go = (h) => ref.current?.scrollTo({ top: h * ROW, behavior: 'smooth' })
+  const evs = byHour(center)
+  return (
+    <div className="wheel-wrap">
+      <div className="wheel" ref={ref} onScroll={onScroll}>
+        <div style={{ height: ROW * 2 }} />
+        {Array.from({ length: 24 }, (_, h) => {
+          const d = Math.abs(h - center)
+          const n = byHour(h).length
+          const nowHour = isToday && now.getHours() === h
+          return (
+            <button key={h} className={`wrow d${Math.min(d, 3)} ${nowHour ? 'now' : ''}`} style={{ height: ROW }} onClick={() => (d ? go(h) : onAdd(h))}>
+              <span className="wtime">{fmtTime(new Date(2000, 0, 1, h))}</span>
+              {n > 0 && <i className="wdots">{Array.from({ length: Math.min(n, 3) }, (_, k) => <b key={k} />)}</i>}
+            </button>
+          )
+        })}
+        <div style={{ height: ROW * 2 }} />
+      </div>
+      <div className="wheel-marks" aria-hidden="true"><i /><i /></div>
+      <div className="wheel-detail" key={`${day.getTime()}-${center}`}>
+        {evs.length ? evs.map((m) => (
+          <div key={m.code} className={`wd-ev ${m.participants ? 'live' : ''}`}>
+            <div className="grow ellipsis"><b className="ellipsis">{m.title}</b>
+              <span>{fmtTime(roomStart(m))} – {fmtTime(roomEnd(m))}{m.participants ? ` · ${m.participants} in call` : ''}</span></div>
+            <button className="icon-btn sm" title="Edit" onClick={() => onEdit(m)}><Pencil size={15} /></button>
+            <button className="icon-btn sm" title="Remove" onClick={() => onRemove(m.code)}><X size={15} /></button>
+            <button className="btn small primary" onClick={() => onJoin(m)}>Join</button>
+          </div>
+        )) : (
+          <button className="wd-free" onClick={() => onAdd(center)}><Plus size={15} /> Free at {fmtTime(new Date(2000, 0, 1, center))}. Schedule something</button>
+        )}
+      </div>
+    </div>
+  )
+}
 
 export default function Meet() {
   const nav = useNavigate()
@@ -114,9 +162,6 @@ export default function Meet() {
   const live = rooms.find((r) => r.participants > 0)
   const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now).sort((a, b) => a.starts_at - b.starts_at)[0]
   const todayCount = onDay(rooms, today).filter((r) => roomEnd(r) > now).length
-
-  const hours = Array.from({ length: 24 }, (_, h) => h)
-  const nowY = (now.getHours() + now.getMinutes() / 60) * SLOT
 
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i))
   const focus = live || next
@@ -182,33 +227,9 @@ export default function Meet() {
             )
           })}
         </div>
-        <div className="timeline" key={day.getTime()}>
-          <div className="tl-grid" style={{ height: 24 * SLOT }}>
-            {hours.map((h) => (
-              <div key={h} className={`tl-hour ${h % 6 === 0 ? 'major' : ''}`} style={{ top: h * SLOT, height: SLOT }}
-                onClick={() => setSched({ day: new Date(day.getFullYear(), day.getMonth(), day.getDate(), h) })}>
-                {h % 6 === 0 && <span>{fmtTime(new Date(2000, 0, 1, h))}</span>}
-                <em>{fmtTime(new Date(2000, 0, 1, h))}</em>
-              </div>
-            ))}
-            {events.map((m, i) => {
-              const s = roomStart(m)
-              return (
-                <button key={m.code} className={`tl-ev ${m.participants ? 'live' : ''} ${roomEnd(m) < now ? 'past' : ''}`}
-                  style={{ top: (s.getHours() + s.getMinutes() / 60) * SLOT, height: Math.max(SLOT, (m.duration / 60) * SLOT - 2), animationDelay: `${i * 50}ms` }}
-                  onClick={() => setSched({ room: m })} title={`${m.title} · ${fmtTime(s)} – ${fmtTime(roomEnd(m))}`}>
-                  <b className="ellipsis">{m.title}</b><span>{fmtTime(s)}</span>
-                </button>
-              )
-            })}
-            {isToday && <i className="tl-now" style={{ top: nowY }}><span>{fmtTime(now)}</span></i>}
-          </div>
-        </div>
-        {events.length > 0 && (
-          <div className="cx-links">
-            {events.map((m) => <MeetingRow key={m.code} m={m} onEdit={(r) => setSched({ room: r })} onRemove={remove} />)}
-          </div>
-        )}
+        <HourWheel day={day} events={events} now={now} isToday={isToday}
+          onJoin={(m) => nav(`/room/${m.code}`)} onEdit={(m) => setSched({ room: m })} onRemove={remove}
+          onAdd={(h) => setSched({ day: new Date(day.getFullYear(), day.getMonth(), day.getDate(), h) })} />
         {links.length > 0 && (
           <div className="cx-links">
             <h4 className="gm-h"><Link2 size={15} /> Saved links</h4>
