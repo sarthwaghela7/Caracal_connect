@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <g style="mix-blend-mode:multiply">
+    <circle cx="23" cy="25" r="15" fill="#FF8C00" fill-opacity=".9"/>
+    <circle cx="41" cy="25" r="15" fill="#FFC21A" fill-opacity=".9"/>
+    <circle cx="32" cy="41" r="15" fill="#E5531C" fill-opacity=".85"/>
+  </g>
+</svg>
