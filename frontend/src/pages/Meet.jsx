@@ -158,7 +158,6 @@ export default function Meet() {
 
   const events = onDay(rooms, day)
   const isToday = sameDay(day, today)
-  const links = rooms.filter((r) => !r.starts_at).sort((a, b) => b.participants - a.participants || b.created_at - a.created_at).slice(0, 4)
   const live = rooms.find((r) => r.participants > 0)
   const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now).sort((a, b) => a.starts_at - b.starts_at)[0]
   const todayCount = onDay(rooms, today).filter((r) => roomEnd(r) > now).length
@@ -230,12 +229,6 @@ export default function Meet() {
         <HourWheel day={day} events={events} now={now} isToday={isToday}
           onJoin={(m) => nav(`/room/${m.code}`)} onEdit={(m) => setSched({ room: m })} onRemove={remove}
           onAdd={(h) => setSched({ day: new Date(day.getFullYear(), day.getMonth(), day.getDate(), h) })} />
-        {links.length > 0 && (
-          <div className="cx-links">
-            <h4 className="gm-h"><Link2 size={15} /> Saved links</h4>
-            {links.map((m) => <MeetingRow key={m.code} m={m} onRemove={remove} />)}
-          </div>
-        )}
       </section>
 
       {sched && <ScheduleModal day={sched.day || day} room={sched.room} onClose={() => setSched(null)}
@@ -245,7 +238,7 @@ export default function Meet() {
         <div className="modal-bg" onClick={() => setCreated(null)}>
           <div className="card modal" onClick={(e) => e.stopPropagation()}>
             <h3>Here’s your meeting link</h3>
-            <p className="muted small">Share it with the people you want to meet. It’s kept under “Saved links”.</p>
+            <p className="muted small">Share it with the people you want to meet. </p>
             <div className="linkbox">
               <span className="ellipsis">{linkFor(created.code)}</span>
               <button className="btn small primary" onClick={() => copy(created.code)}>{copied === created.code ? 'Copied!' : 'Copy'}</button>
