@@ -40,11 +40,27 @@ const SHORTCUTS = [
 const bitrateFor = (peerCount, presenting) =>
   presenting ? 2_500_000 : peerCount <= 1 ? 1_800_000 : peerCount <= 3 ? 900_000 : peerCount <= 6 ? 500_000 : 300_000
 
+/** The sender for a media kind, found via its transceiver so it works even when its track is null. */
+const senderFor = (pc, kind) =>
+  pc.getTransceivers().find((t) => t.receiver.track?.kind === kind && t.direction !== 'stopped')?.sender
+
 function RemoteAudio({ stream, sinkId }) {
   const ref = useRef(null)
-  useEffect(() => { if (ref.current) ref.current.srcObject = stream || null }, [stream])
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.srcObject = stream || null
+    if (!stream) return
+    // browsers may block autoplay with sound: retry on the next user interaction
+    const tryPlay = () => el.play().then(() => window.removeEventListener('pointerdown', tryPlay)).catch(() => {})
+    tryPlay()
+    window.addEventListener('pointerdown', tryPlay)
+    // tracks can arrive after the stream is attached
+    stream.addEventListener?.('addtrack', tryPlay)
+    return () => { window.removeEventListener('pointerdown', tryPlay); stream.removeEventListener?.('addtrack', tryPlay) }
+  }, [stream])
   useEffect(() => { if (sinkId && ref.current?.setSinkId) ref.current.setSinkId(sinkId).catch(() => {}) }, [sinkId])
-  return <audio ref={ref} autoPlay />
+  return <audio ref={ref} autoPlay playsInline />
 }
 
 function Preview({ stream }) {
@@ -127,7 +143,7 @@ export default function Room() {
   const media = useMedia((kind, track) => {
     if (kind === 'video' && screenTrack.current) return // keep presenting; camera swap applies after
     Object.values(pcs.current).forEach(({ pc }) =>
-      pc.getSenders().find((s) => s.track?.kind === kind)?.replaceTrack(track))
+      senderFor(pc, kind)?.replaceTrack(track))
   })
 
   const isHost = hostId === user.id
@@ -171,7 +187,7 @@ export default function Room() {
     send({ type: 'offer', to: id, data: e.pc.localDescription, restart })
   }
 
-  const makePc = useCallback((id) => {
+  const makePc = useCallback((id, offerer = true) => {
     closePc(id)
     const pc = new RTCPeerConnection(iceConfig.current)
     // the side with the lower id drives ICE restarts, so both sides never restart at once
@@ -182,8 +198,23 @@ export default function Room() {
       const track = t.kind === 'video' && screenTrack.current ? screenTrack.current : t
       pc.addTrack(track, stream)
     })
+    // always negotiate both kinds, so we can still hear/see the other side
+    // (and add our mic/camera later) even if we joined without one
+    if (offerer) ['audio', 'video'].forEach((kind) => {
+      if (!pc.getTransceivers().some((t) => t.receiver.track?.kind === kind)) pc.addTransceiver(kind, { direction: 'sendrecv', streams: [stream] })
+    })
     pc.onicecandidate = (e) => e.candidate && send({ type: 'ice', to: id, data: e.candidate })
-    pc.ontrack = (e) => patchPeer(id, { stream: e.streams[0] })
+    pc.ontrack = (e) => {
+      // some browsers omit the stream; keep one MediaStream per peer and add tracks to it
+      let st = e.streams[0]
+      if (!st) {
+        st = entry.remote || (entry.remote = new MediaStream())
+        if (!st.getTracks().includes(e.track)) st.addTrack(e.track)
+      }
+      entry.remote = st
+      e.track.onunmute = () => patchPeer(id, { stream: st, t: Date.now() })
+      patchPeer(id, { stream: st, t: Date.now() })
+    }
     pc.onconnectionstatechange = () => {
       if (pcs.current[id] !== entry) return
       const s = pc.connectionState
@@ -281,8 +312,10 @@ export default function Room() {
       }
       case 'offer': {
         let e = pcs.current[m.from]
-        if (!m.restart || !e) e = makePc(m.from)
+        if (!m.restart || !e) e = makePc(m.from, false)
         await e.pc.setRemoteDescription(m.data)
+        // let us send on every offered kind, so a mic/camera added later reaches them
+        e.pc.getTransceivers().forEach((t) => { if (t.direction === 'recvonly') t.direction = 'sendrecv' })
         await e.pc.setLocalDescription(await e.pc.createAnswer())
         send({ type: 'answer', to: m.from, data: e.pc.localDescription })
         break
@@ -370,7 +403,7 @@ export default function Room() {
   const toggleHand = () => { setHand(!hand); send({ type: 'state', hand: !hand }) }
 
   const replaceVideo = (track) =>
-    Object.values(pcs.current).forEach(({ pc }) => pc.getSenders().find((s) => s.track?.kind === 'video')?.replaceTrack(track))
+    Object.values(pcs.current).forEach(({ pc }) => senderFor(pc, 'video')?.replaceTrack(track))
   const stopScreen = () => {
     screenTrack.current?.stop()
     screenTrack.current = null
