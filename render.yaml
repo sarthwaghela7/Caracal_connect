@@ -24,3 +24,7 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
+      - key: CF_TURN_KEY_ID      # Cloudflare Realtime TURN key id (free tier) - needed for calls across mobile/NAT networks
+        sync: false
+      - key: CF_TURN_API_TOKEN
+        sync: false

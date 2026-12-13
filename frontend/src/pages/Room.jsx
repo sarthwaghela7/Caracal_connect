@@ -15,10 +15,10 @@ import { useGrid, useSize } from '../meet/layout.js'
 import { useSpeaking } from '../meet/useSpeaking.js'
 import { useMedia } from '../meet/useMedia.js'
 import { useLevel } from '../meet/useLevel.js'
+import { useRecorder } from '../meet/useRecorder.js'
 
 const FALLBACK_ICE = { iceServers: [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
-  { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
 ] }
 const GAP = 8
 const TERMINAL = ['error', 'denied', 'removed', 'replaced', 'left', 'ended']
@@ -411,6 +411,7 @@ export default function Room() {
 
   const join = () => { setPhase('connecting'); connect() }
   const leave = () => {
+    rec.stop()
     phaseRef.current = 'left'
     send({ type: 'bye' })
     ws.current?.close()
@@ -493,6 +494,14 @@ export default function Room() {
   const others = Object.values(peers)
   const everyone = [me, ...others]
 
+  const tilesRef = useRef([]); tilesRef.current = everyone.map((p) => ({ key: p.id, name: p.name, stream: p.stream, hasVideo: !!p.video || !!p.screen }))
+  const rec = useRecorder(() => tilesRef.current)
+  const toggleRec = async () => {
+    setMenu(null)
+    if (rec.recording) return rec.stop()
+    if (!rec.supported) return toast('Recording isn’t supported in this browser')
+    if (await rec.start()) toast('Recording started. It saves to this device when you stop.')
+  }
   useEffect(() => { applyBitrate() }, [others.length, applyBitrate])
 
   const speaking = useSpeaking(useMemo(
@@ -617,6 +626,7 @@ export default function Room() {
           {joinedAt && <span className="pill">{fmtDuration(now - joinedAt)}</span>}
         </div>
         <div className="row">
+          {rec.recording && <button className="pill rec" onClick={rec.stop} title="Stop recording"><i className="rec-dot" /> REC {fmtDuration(rec.secs * 1000)}</button>}
           {(reconnecting || !online) && <span className="pill warn"><WifiOff size={14} /> {online ? 'Reconnecting…' : 'You’re offline'}</span>}
           {!reconnecting && online && others.length > 0 && <span className="pill"><Quality q={myQuality} /> <span className="hide-sm">{myQuality === 'good' ? 'Connection good' : myQuality === 'fair' ? 'Connection unstable' : 'Connection poor'}</span></span>}
         </div>
@@ -807,6 +817,7 @@ export default function Room() {
                   {menu === 'more' ? (
                     <>
                       <button className="pop-item" onClick={() => setMenu('layout')}><LayoutGrid size={18} /><div>Change layout<div className="muted small">{LAYOUTS.find((l) => l.id === layout)?.label}</div></div></button>
+                      <button className="pop-item" onClick={toggleRec}><span className="msym" style={{ color: 'var(--danger)' }}>{rec.recording ? 'stop_circle' : 'fiber_manual_record'}</span><div>{rec.recording ? 'Stop recording' : 'Record meeting'}<div className="muted small">{rec.recording ? 'Saves the video to this device' : 'Saved to this device as a video file'}</div></div></button>
                       <button className="pop-item" onClick={toggleFullscreen}><Expand size={18} /><div>{document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</div></button>
                       <button className="pop-item" onClick={() => { copyLink(); setMenu(null); toast('Meeting link copied') }}><Copy size={18} /><div>Copy meeting link</div></button>
                       {pin && <button className="pop-item" onClick={() => { setPinned(null); setMenu(null) }}><PinOff size={18} /><div>Unpin {everyone.find((p) => p.id === pin)?.name}</div></button>}
