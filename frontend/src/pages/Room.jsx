@@ -427,7 +427,8 @@ export default function Room() {
         if (m.from !== user.id && panelRef.current !== 'chat') {
           const id = Math.random()
           setChatPops((l) => [...l.slice(-2), { id, name: m.name, text: m.text }])
-          setTimeout(() => setChatPops((l) => l.filter((x) => x.id !== id)), 8000)
+          setTimeout(() => setChatPops((l) => l.filter((x) => x.id !== id)), 12000)
+          if (document.hidden) { document.title = `💬 ${m.name}: ${m.text.slice(0, 40)}`; if (window.Notification?.permission === 'granted') new Notification(m.name, { body: m.text }) }
         }
         break
     }
@@ -541,6 +542,7 @@ export default function Room() {
     await navigator.clipboard.writeText(`${location.origin}/room/${code}`)
     setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
+  useEffect(() => { const f = () => { if (!document.hidden) document.title = room?.title ? `${room.title} · Caracal Connect` : 'Caracal Connect' }; document.addEventListener('visibilitychange', f); return () => document.removeEventListener('visibilitychange', f) }, [room])
   const openPanel = (p) => { setPanel((cur) => (cur === p ? null : p)); if (p === 'chat') { setUnread(0); setChatPops([]) } }
   const sendChat = (e) => { e.preventDefault(); if (draft.trim()) { send({ type: 'chat', text: draft }); setDraft('') } }
   const togglePin = (id) => setPinned(pinned === id ? null : id)
@@ -879,8 +881,10 @@ export default function Room() {
           )}
           {toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}
         </div>
-        {panel !== 'chat' && chatPops.length > 0 && (
-            <div className="chat-pops">
+      </div>
+
+      {panel !== 'chat' && chatPops.length > 0 && (
+        <div className="chat-pops">
               {chatPops.map((c) => (
                 <button key={c.id} className="chat-pop" onClick={() => openPanel('chat')}>
                   <b>{c.name}</b><span>{c.text}</span>
@@ -888,7 +892,6 @@ export default function Room() {
               ))}
             </div>
           )}
-      </div>
 
       <footer className="bar">
         <div className="bar-info ellipsis">{new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}<span className="sep">|</span>{code}</div>
