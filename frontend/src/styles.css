@@ -1059,7 +1059,7 @@ button.tile-action, .tile-head { gap: .75rem; padding: .8rem .95rem; }
 
 /* ===== Meet: two-column "your day" layout ===== */
 .cx { display: grid; grid-template-columns: minmax(0, 400px) minmax(0, 1fr); gap: 2.2rem; max-width: 1180px; margin: 0 auto; padding: 2.4rem 2.2rem; align-items: start; }
-.cx-left { display: flex; flex-direction: column; gap: 1rem; position: sticky; top: 1rem; }
+.cx-left { display: flex; flex-direction: column; gap: 1rem; }
 .cx-date { margin: 0; font-size: .82rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
 .cx-hello { margin: 0; font-size: 2.6rem; line-height: 1.05; letter-spacing: -0.035em; }
 .cx-sub { margin: -.2rem 0 .4rem; }
@@ -1494,3 +1494,10 @@ button.tile-action, .tile-head { gap: .75rem; padding: .8rem .95rem; }
 .today-row { display: grid; gap: 2px; text-align: left; padding: .55rem .6rem; border: 0; border-radius: 12px; background: transparent; cursor: pointer; color: var(--text); }
 .today-row:hover { background: var(--surface-2); }
 .au-guest { width: 100%; justify-content: center; }
+
+/* dashboard must always scroll from the very top (centering + sticky used to clip the greeting card) */
+.meet-page.cx { align-content: start; }
+.today-head { display: flex; align-items: center; gap: .6rem; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; color: inherit; font: inherit; }
+.today-head .up-when { margin-left: auto; }
+.today-chev { font-size: 22px; width: 22px; height: 22px; }
+.today-card:not(.open) { padding-top: .75rem; padding-bottom: .75rem; }

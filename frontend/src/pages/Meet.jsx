@@ -151,6 +151,7 @@ export default function Meet() {
   const [now, setNow] = useState(new Date())
   const [day, setDay] = useState(today)
   const [rooms, setRooms, load] = useRooms()
+  const [showToday, setShowToday] = useState(() => localStorage.getItem('showToday') === '1')
   const [code, setCode] = useState('')
   const [sched, setSched] = useState(null)
   const [created, setCreated] = useState(null)
@@ -234,9 +235,13 @@ export default function Meet() {
         </div>
 
         {todayRooms.length > 0 && (
-          <div className="today-card">
-            <div className="up-top"><span className="up-tag">Today’s meetings</span><span className="up-when">{todayRooms.length}</span></div>
-            {todayRooms.slice(0, 5).map((r) => (
+          <div className={`today-card ${showToday ? 'open' : ''}`}>
+            <button className="today-head" onClick={() => { setShowToday(!showToday); localStorage.setItem('showToday', showToday ? '0' : '1') }} aria-expanded={showToday}>
+              <span className="up-tag">Today’s meetings</span>
+              <span className="up-when">{todayRooms.length}{attendedToday ? ` · ${attendedToday} attended` : ''}</span>
+              <span className="msym today-chev">{showToday ? 'expand_less' : 'expand_more'}</span>
+            </button>
+            {showToday && todayRooms.slice(0, 5).map((r) => (
               <button key={r.code} className="today-row" onClick={() => nav(`/room/${r.code}`)}>
                 <b className="ellipsis">{r.title}</b>
                 <span className="muted small">{fmtTime(roomStart(r))} · {r.guest ? 'Attended' : 'Hosted'}{r.participants ? ' · Live' : ''}</span>
