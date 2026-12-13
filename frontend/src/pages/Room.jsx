@@ -142,6 +142,12 @@ export default function Room() {
   const peersRef = useRef(peers); peersRef.current = peers
   const panelRef = useRef(panel); panelRef.current = panel
   const actions = useRef({})
+  const [diag, setDiag] = useState([])
+  const log = useCallback((line) => {
+    const t = new Date().toLocaleTimeString([], { hour12: false })
+    console.log('[rtc]', line)
+    setDiag((d) => [...d.slice(-80), `${t} ${line}`])
+  }, [])
 
   const media = useMedia((kind, track) => {
     if (kind === 'video' && screenTrack.current) return // keep presenting; camera swap applies after
@@ -193,6 +199,13 @@ export default function Room() {
   const makePc = useCallback((id, offerer = true) => {
     closePc(id)
     const pc = new RTCPeerConnection(iceConfig.current)
+    const tag = `${(peersRef.current[id]?.name || id).split(' ')[0]}`
+    const srv = iceConfig.current.iceServers || []
+    log(`[${tag}] new connection as ${offerer ? 'offerer' : 'answerer'}; ICE servers: ${srv.length}, TURN: ${srv.filter((x) => [].concat(x.urls).some((u) => /^turns?:/.test(u))).length}`)
+    pc.oniceconnectionstatechange = () => log(`[${tag}] ice: ${pc.iceConnectionState}`)
+    pc.onicegatheringstatechange = () => log(`[${tag}] gathering: ${pc.iceGatheringState}`)
+    pc.onsignalingstatechange = () => log(`[${tag}] signaling: ${pc.signalingState}`)
+    pc.onicecandidateerror = (e) => log(`[${tag}] ICE server error ${e.errorCode} ${e.errorText || ''} ${e.url || ''}`)
     // the side with the lower id drives ICE restarts, so both sides never restart at once
     const entry = { pc, initiator: user.id < id, offerer, pending: [] }
     // never leave a call half-connected: if it hasn't come up in 8 s, the original offerer rebuilds it
@@ -211,7 +224,11 @@ export default function Room() {
     if (offerer) ['audio', 'video'].forEach((kind) => {
       if (!pc.getTransceivers().some((t) => t.receiver.track?.kind === kind)) pc.addTransceiver(kind, { direction: 'sendrecv', streams: [stream] })
     })
-    pc.onicecandidate = (e) => e.candidate && send({ type: 'ice', to: id, data: e.candidate })
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return log(`[${tag}] finished gathering my candidates`)
+      log(`[${tag}] my candidate: ${/ typ (\w+)/.exec(e.candidate.candidate)?.[1] || '?'}`)
+      send({ type: 'ice', to: id, data: e.candidate })
+    }
     pc.ontrack = (e) => {
       // some browsers omit the stream; keep one MediaStream per peer and add tracks to it
       let st = e.streams[0]
@@ -226,6 +243,7 @@ export default function Room() {
     pc.onconnectionstatechange = () => {
       if (pcs.current[id] !== entry) return
       const s = pc.connectionState
+      log(`[${tag}] connection: ${s}`)
       if (s === 'connected') {
         clearTimers(entry)
         patchPeer(id, { conn: 'connected' })
@@ -320,6 +338,7 @@ export default function Room() {
         break
       }
       case 'offer': {
+        log('got offer')
         let e = pcs.current[m.from]
         if (!m.restart || !e) e = makePc(m.from, false)
         await e.pc.setRemoteDescription(m.data)
@@ -331,6 +350,7 @@ export default function Room() {
         break
       }
       case 'answer': {
+        log('got answer')
         const e = pcs.current[m.from]
         if (e?.pc.signalingState === 'have-local-offer') {
           await e.pc.setRemoteDescription(m.data)
@@ -345,6 +365,7 @@ export default function Room() {
       case 'ice': {
         const e = pcs.current[m.from]
         if (!e) break
+        log(`their candidate: ${/ typ (\w+)/.exec(m.data?.candidate || '')?.[1] || '?'}`)
         if (!e.pc.remoteDescription) { e.pending.push(m.data); break } // candidate beat the offer/answer
         try { await e.pc.addIceCandidate(m.data) } catch {}
         break
@@ -821,6 +842,7 @@ export default function Room() {
                       <button className="pop-item" onClick={toggleFullscreen}><Expand size={18} /><div>{document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</div></button>
                       <button className="pop-item" onClick={() => { copyLink(); setMenu(null); toast('Meeting link copied') }}><Copy size={18} /><div>Copy meeting link</div></button>
                       {pin && <button className="pop-item" onClick={() => { setPinned(null); setMenu(null) }}><PinOff size={18} /><div>Unpin {everyone.find((p) => p.id === pin)?.name}</div></button>}
+                      <button className="pop-item" onClick={() => { setModal('diag'); setMenu(null) }}><Sparkles size={18} /><div>Connection details<div className="muted small">Troubleshoot audio / video</div></div></button>
                       <button className="pop-item" onClick={() => { setModal('shortcuts'); setMenu(null) }}><Keyboard size={18} /><div>Keyboard shortcuts</div></button>
                       <button className="pop-item" onClick={() => { setModal('settings'); setMenu(null) }}><Cog size={18} /><div>Settings<div className="muted small">Microphone, speaker, camera</div></div></button>
                     </>
@@ -865,6 +887,15 @@ export default function Room() {
       </footer>
 
       {modal === 'settings' && <Settings media={media} onClose={() => setModal(null)} />}
+      {modal === 'diag' && (
+        <div className="modal-bg" onClick={() => setModal(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+            <div className="row between"><h2>Connection details</h2><button className="icon-btn" onClick={() => setModal(null)}><X size={20} /></button></div>
+            <pre style={{ maxHeight: '55vh', overflow: 'auto', fontSize: 11, whiteSpace: 'pre-wrap', background: 'var(--surface-2)', padding: 10, borderRadius: 10 }}>{diag.join('\n') || 'No events yet.'}</pre>
+            <button className="btn" onClick={() => navigator.clipboard?.writeText(diag.join('\n'))}>Copy log</button>
+          </div>
+        </div>
+      )}
       {modal === 'shortcuts' && (
         <div className="modal-bg" onClick={() => setModal(null)}>
           <div className="card modal" onClick={(e) => e.stopPropagation()}>
