@@ -58,6 +58,7 @@ export default function Auth({ mode = 'login' }) {
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [guest, setGuest] = useState(false)
   const signup = mode === 'signup'
   // On phones the first thing people see is the landing page; the form comes after tapping Log in / Create account.
   const welcome = !loc.state?.skip
@@ -68,7 +69,7 @@ export default function Auth({ mode = 'login' }) {
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true); setError('')
-    try { signIn(await api(`/auth/${signup ? 'register' : 'login'}`, { method: 'POST', body: form })) }
+    try { signIn(await api(guest ? '/auth/guest' : `/auth/${signup ? 'register' : 'login'}`, { method: 'POST', body: guest ? { name: form.name } : form })) }
     catch (err) { setError(err.message) } finally { setBusy(false) }
   }
   const field = (k) => ({ value: form[k], onChange: (e) => setForm({ ...form, [k]: e.target.value }) })
@@ -80,17 +81,22 @@ export default function Auth({ mode = 'login' }) {
           <button type="button" className="au-back" onClick={() => nav(mode === 'signup' ? '/signup' : '/login', { state: { ...loc.state, skip: false } })}>← Back</button></div>
         <form className="au-form" onSubmit={submit} key={mode}>
           <div className="au-head">
-            <h2>{signup ? 'Create your account' : 'Welcome back'}</h2>
-            <p className="muted">{signup ? 'It takes a few seconds. Your email is how people find you.' : 'Log in to pick up where you left off.'}</p>
+            <h2>{guest ? 'Join as a guest' : signup ? 'Create your account' : 'Welcome back'}</h2>
+            <p className="muted">{guest ? 'No account needed. Enter your name and you can join the meeting.' : signup ? 'It takes a few seconds. Your email is how people find you.' : 'Log in to pick up where you left off.'}</p>
           </div>
-          {signup && <Field icon="person" label="Full name" required autoComplete="name" maxLength={60} placeholder="Ada Lovelace" {...field('name')} />}
-          <Field icon="mail" label="Email" type="email" required autoComplete="email" placeholder="you@company.com" {...field('email')} />
-          <Field icon="lock" label="Password" type={show ? 'text' : 'password'} required minLength={6} placeholder={signup ? 'At least 6 characters' : '••••••••'}
-            autoComplete={signup ? 'new-password' : 'current-password'} {...field('password')}
-            aside={<button type="button" className="af-link" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>} />
+          {(signup || guest) && <Field icon="person" label="Full name" required autoComplete="name" maxLength={60} placeholder="Ada Lovelace" {...field('name')} />}
+          {!guest && <>
+            <Field icon="mail" label="Email" type="email" required autoComplete="email" placeholder="you@company.com" {...field('email')} />
+            <Field icon="lock" label="Password" type={show ? 'text' : 'password'} required minLength={6} placeholder={signup ? 'At least 6 characters' : '••••••••'}
+              autoComplete={signup ? 'new-password' : 'current-password'} {...field('password')}
+              aside={<button type="button" className="af-link" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>} />
+          </>}
           {error && <div className="error">{error}</div>}
           <button className="btn primary au-submit" disabled={busy}>
-            {busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'} {!busy && <ArrowRight size={18} />}
+            {busy ? 'Please wait…' : guest ? 'Join as guest' : signup ? 'Create account' : 'Log in'} {!busy && <ArrowRight size={18} />}
+          </button>
+          <button type="button" className="btn au-ghost au-guest" onClick={() => { setGuest(!guest); setError('') }}>
+            {guest ? 'I have an account' : 'Continue as guest'}
           </button>
           <p className="au-switch muted">
             {signup ? <>Already have an account? <Link to="/login" state={{ ...loc.state, skip: true }}>Log in</Link></>

@@ -276,6 +276,31 @@ def register(body: RegisterIn):
     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
 
 
+class GuestIn(BaseModel):
+    name: str
+
+
+GUEST_DOMAIN = "@guest.local"
+
+
+def no_guests(user: dict) -> None:
+    if str(user.get("email", "")).endswith(GUEST_DOMAIN):
+        raise HTTPException(403, "Guests can only join meetings. Create an account to use this.")
+
+
+@app.post("/api/auth/guest")
+def guest_login(body: GuestIn):
+    """Temporary account so someone with a meeting link can join without signing up."""
+    name = body.name.strip()[:60]
+    if not name:
+        raise HTTPException(400, "Enter your name")
+    uid = secrets.token_hex(8)
+    email = f"guest-{uid}{GUEST_DOMAIN}"
+    with db() as c:
+        c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(secrets.token_urlsafe(24)), time.time()))
+    return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
+
+
 @app.post("/api/auth/login")
 def login(body: LoginIn):
     email = norm_email(body.email)
@@ -301,6 +326,7 @@ def me(user: dict = Depends(current_user)):
 # ---------- people ----------
 @app.get("/api/users/search")
 def search_users(q: str = "", user: dict = Depends(current_user)):
+    no_guests(user)
     q = q.strip().lower()
     if not q:
         return []
@@ -308,7 +334,7 @@ def search_users(q: str = "", user: dict = Depends(current_user)):
     with db() as c:
         rows = c.execute(
             """SELECT id, name, email FROM users
-               WHERE id != ? AND (lower(name) LIKE ? OR email LIKE ?)
+               WHERE id != ? AND email NOT LIKE '%@guest.local' AND (lower(name) LIKE ? OR email LIKE ?)
                ORDER BY (email = ?) DESC, (lower(name) LIKE ?) DESC, name LIMIT 20""",
             (user["id"], like, like, q, q + "%"),
         ).fetchall()
@@ -498,6 +524,7 @@ class NewConv(BaseModel):
 
 @app.post("/api/conversations")
 async def open_conversation(body: NewConv, user: dict = Depends(current_user)):
+    no_guests(user)
     uid = user["id"]
     if body.user_id == uid:
         raise HTTPException(400, "You can't start a chat with yourself")
@@ -550,6 +577,7 @@ def join_names(n: List[str]) -> str:
 
 @app.post("/api/groups")
 async def create_group(body: GroupIn, user: dict = Depends(current_user)):
+    no_guests(user)
     title = body.title.strip()[:80]
     if not title:
         raise HTTPException(400, "Give the group a name")
@@ -957,6 +985,7 @@ def new_code() -> str:
 
 @app.post("/api/rooms")
 def create_room(body: RoomIn, user: dict = Depends(current_user)):
+    no_guests(user)
     code = new_code()
     title = body.title.strip()[:100] or f"{user['name']}'s meeting"
     with db() as c:

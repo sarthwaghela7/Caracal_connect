@@ -184,7 +184,9 @@ export default function Meet() {
   const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now).sort((a, b) => a.starts_at - b.starts_at)[0]
   const todayCount = onDay(rooms, today).filter((r) => roomEnd(r) > now).length
   // every meeting that belongs to today: scheduled ones plus instant rooms started today
-  const todayAll = rooms.filter((r) => sameDay(roomStart(r), today)).length
+  const todayRooms = rooms.filter((r) => sameDay(roomStart(r), today)).sort((a, b) => roomStart(b) - roomStart(a))
+  const todayAll = todayRooms.length
+  const attendedToday = todayRooms.filter((r) => r.guest).length
 
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i))
   const weekCount = week.reduce((n, d) => n + onDay(rooms, d).length, 0)
@@ -203,7 +205,7 @@ export default function Meet() {
           </div>
           <h1 className="cx-hello">{greeting(now.getHours())},<br /><span className="accent">{user.name.split(' ')[0]}</span> <span className="wave" aria-hidden="true">{mood(now.getHours())}</span></h1>
           <p className="cx-sub">
-            {todayCount ? `${todayCount} meeting${todayCount > 1 ? 's' : ''} still ahead today.` : todayAll ? `${todayAll} meeting${todayAll > 1 ? 's' : ''} today so far.` : 'Nothing else on the books today. A good time to catch up.'}
+            {todayCount ? `${todayCount} meeting${todayCount > 1 ? 's' : ''} still ahead today.` : todayAll ? `${todayAll} meeting${todayAll > 1 ? 's' : ''} today${attendedToday ? `, ${attendedToday} attended` : ''}.` : 'Nothing else on the books today. A good time to catch up.'}
           </p>
           <div className="cx-stats">
             <Stat icon="event" value={todayAll} label="Today" onClick={() => setDay(today)} hot={todayAll > 0} />
@@ -230,6 +232,18 @@ export default function Meet() {
             <span className="muted small">Plan something with your team, or take the quiet time.</span>
           </>}
         </div>
+
+        {todayRooms.length > 0 && (
+          <div className="today-card">
+            <div className="up-top"><span className="up-tag">Today’s meetings</span><span className="up-when">{todayRooms.length}</span></div>
+            {todayRooms.slice(0, 5).map((r) => (
+              <button key={r.code} className="today-row" onClick={() => nav(`/room/${r.code}`)}>
+                <b className="ellipsis">{r.title}</b>
+                <span className="muted small">{fmtTime(roomStart(r))} · {r.guest ? 'Attended' : 'Hosted'}{r.participants ? ' · Live' : ''}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="cx-actions">
           <button className="cx-act main" onClick={startNow}><span className="cx-ico"><Lightning size={20} /></span><b>Start now</b><small>Instant room</small></button>
