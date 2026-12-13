@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Hand, Maximize2, MicOff, MonitorUp, Pin, PinOff, UserX } from '../icons.jsx'
 import Quality from './Quality.jsx'
 
@@ -16,6 +16,22 @@ export default function Tile({ p, local, speaking, pinned, isHost, quality, conn
     if (ref.current && ref.current.srcObject !== (p.stream || null)) ref.current.srcObject = p.stream || null
   }, [p.stream])
 
+  // a phone held upright sends a tall picture: show all of it (letterboxed) in a wide tile, instead of cropping the face
+  const [shape, setShape] = useState({ portraitVideo: false, wideTile: true })
+  useEffect(() => {
+    const v = ref.current; const box = root.current
+    if (!v || !box) return
+    const measure = () => setShape({
+      portraitVideo: v.videoWidth > 0 && v.videoHeight > v.videoWidth * 1.05,
+      wideTile: box.clientWidth > box.clientHeight * 1.05,
+    })
+    v.addEventListener('loadedmetadata', measure); v.addEventListener('resize', measure)
+    const ro = new ResizeObserver(measure); ro.observe(box)
+    measure()
+    return () => { v.removeEventListener('loadedmetadata', measure); v.removeEventListener('resize', measure); ro.disconnect() }
+  }, [p.stream])
+  const fitAll = p.screen || (shape.portraitVideo && shape.wideTile)
+
   const showVideo = !!p.stream && (p.video || p.screen) && p.stream.getVideoTracks().length > 0
   const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : root.current?.requestFullscreen?.())
   const status = !local && (conn === 'reconnecting' ? 'Reconnecting…' : conn === 'connecting' ? 'Connecting…' : null)
@@ -24,7 +40,7 @@ export default function Tile({ p, local, speaking, pinned, isHost, quality, conn
     <div ref={root} className={`tile ${speaking && p.audio ? 'speaking' : ''} ${className}`} style={style} onDoubleClick={fullscreen}>
       {/* Always muted: remote audio plays through dedicated <audio> elements. */}
       <video ref={ref} autoPlay playsInline muted
-        className={`${local && !p.screen && !p.rear ? 'mirror' : ''} ${p.screen ? 'contain' : ''} ${showVideo ? '' : 'hidden'}`} />
+        className={`${local && !p.screen && !p.rear ? 'mirror' : ''} ${fitAll ? 'contain' : ''} ${showVideo ? '' : 'hidden'}`} />
       {!showVideo && <div className="tile-avatar"><Avatar id={p.id} name={p.name} size="lg" /></div>}
       {onFlip && <button className="tile-flip" onClick={(e) => { e.stopPropagation(); onFlip() }} onDoubleClick={(e) => e.stopPropagation()} title="Switch camera"><span className="msym">flip_camera_android</span></button>}
       {status && <div className="tile-status"><span className="spinner sm" /> {status}</div>}
