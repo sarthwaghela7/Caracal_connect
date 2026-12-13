@@ -56,7 +56,7 @@ export function MeetingRow({ m, onEdit, onRemove }) {
       <div className="grow ellipsis">
         <b className="ellipsis">{m.title}</b>
         <div className="muted small ellipsis">
-          {m.guest ? <span className="in-call">Live · you left · </span> : null}{m.participants ? <span className="in-call">{m.participants} in call · </span> : null}{m.code}{m.notes ? ` · ${m.notes}` : ''}
+          {m.guest ? <span className="in-call">{m.participants ? 'Live · you left' : 'Attended'} · </span> : null}{m.participants ? <span className="in-call">{m.participants} in call · </span> : null}{m.code}{m.notes ? ` · ${m.notes}` : ''}
         </div>
       </div>
       <button className="icon-btn" title="Copy link" onClick={copy}>{copied ? <Check size={17} /> : <Copy size={17} />}</button>
@@ -184,7 +184,7 @@ export default function Meet() {
   const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now).sort((a, b) => a.starts_at - b.starts_at)[0]
   const todayCount = onDay(rooms, today).filter((r) => roomEnd(r) > now).length
   // every meeting that belongs to today: scheduled ones plus instant rooms started today
-  const todayAll = rooms.filter((r) => !r.guest && sameDay(roomStart(r), today)).length
+  const todayAll = rooms.filter((r) => sameDay(roomStart(r), today)).length
 
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i))
   const weekCount = week.reduce((n, d) => n + onDay(rooms, d).length, 0)

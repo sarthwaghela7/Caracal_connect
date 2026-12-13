@@ -117,6 +117,11 @@ SCHEMA = [
         starts_at DOUBLE PRECISION,
         duration INTEGER NOT NULL DEFAULT 30,
         notes TEXT NOT NULL DEFAULT '')""",
+    """CREATE TABLE IF NOT EXISTS attendance (
+        room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        joined_at DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (room_code, user_id))""",
     """CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL DEFAULT 'dm',   -- dm | group
@@ -169,7 +174,7 @@ SCHEMA = [
         created_at DOUBLE PRECISION NOT NULL,
         PRIMARY KEY (message_id, user_id))""",
 ]
-TABLES = ["reactions", "stars", "users", "tokens", "rooms", "conversations", "conv_members", "files", "messages", "reads"]
+TABLES = ["reactions", "stars", "users", "tokens", "rooms", "attendance", "conversations", "conv_members", "files", "messages", "reads"]
 
 
 def init_db() -> None:
@@ -1007,20 +1012,26 @@ def my_rooms(user: dict = Depends(current_user)):
             (user["id"],),
         ).fetchall()
         out = [room_out(r) for r in rows]
-        # live meetings I was admitted to (as a guest) so I can "Join again" after leaving
-        mine = {r["code"] for r in rows}
-        for code, st in list(hub.rooms.items()):
-            if code in mine or user["id"] not in st.admitted or not st.peers:
-                continue
-            row = c.execute(f"SELECT {ROOM_COLS} FROM rooms WHERE code=?", (code,)).fetchone()
-            if row:
-                out.insert(0, {**room_out(row), "guest": True})
+        # meetings I attended as a guest (live or already ended), most recent first
+        att = c.execute(
+            "SELECT r.code, r.title, r.host_id, r.created_at, r.starts_at, r.duration, r.notes, a.joined_at "
+            "FROM attendance a JOIN rooms r ON r.code=a.room_code "
+            "WHERE a.user_id=? AND r.host_id!=? ORDER BY a.joined_at DESC LIMIT 200",
+            (user["id"], user["id"]),
+        ).fetchall()
+        guest = []
+        for r in att:
+            d = room_out(r)
+            joined = d.pop("joined_at", None)
+            guest.append({**d, "guest": True, "created_at": joined or d["created_at"]})
+        out = guest + out
     return out
 
 
 # ---------- signaling ----------
 class RoomState:
-    def __init__(self, host_id: str) -> None:
+    def __init__(self, host_id: str, code: str = "") -> None:
+        self.code = code
         self.host_id = host_id
         self.peers: Dict[str, dict] = {}   # in the meeting
         self.lobby: Dict[str, dict] = {}   # waiting to be admitted
@@ -1059,6 +1070,13 @@ class Hub:
 
     async def admit(self, st: RoomState, uid: str, state: dict) -> None:
         st.admitted.add(uid)
+        if uid != st.host_id:  # remember who attended, so it shows on their dashboard even after the meeting ends
+            try:
+                with db() as c:
+                    c.execute("""INSERT INTO attendance VALUES (?,?,?) ON CONFLICT(room_code,user_id)
+                                 DO UPDATE SET joined_at=excluded.joined_at""", (st.code, uid, time.time()))
+            except Exception:
+                pass
         welcome = {
             "type": "welcome",
             "you": public(uid, state),
@@ -1104,7 +1122,7 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
     uid = user["id"]
     st = hub.rooms.get(room)
     if st is None:
-        st = hub.rooms[room] = RoomState(row["host_id"])
+        st = hub.rooms[room] = RoomState(row["host_id"], room)
     is_host = uid == st.host_id
 
     # Same identity connecting again (another tab / reconnect): replace the old session.
