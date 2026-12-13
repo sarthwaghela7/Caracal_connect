@@ -1352,7 +1352,7 @@ button.tile-action, .tile-head { gap: .75rem; padding: .8rem .95rem; }
 .room .tile-badges { top: 12px; right: 12px; }
 .room .tile-badges > * { width: 32px; height: 32px; border-radius: 50%; background: rgba(20,17,14,.55) !important; color: #fff !important; display: grid; place-items: center; backdrop-filter: blur(8px); border: 0 !important; }
 .room .tile-badges .msym { font-size: 18px !important; width: 18px !important; height: 18px !important; }
-.room .tile-actions { top: 12px; left: 12px; transform: none; }
+.room .tile-actions { top: 12px; left: 12px; right: auto; bottom: auto; width: max-content; height: max-content; transform: none; }
 .room .tile-actions button { width: 34px; height: 34px; }
 .room .bar-info { font-weight: 500; color: var(--muted); }
 .room .bar-info .sep { opacity: .4; margin: 0 .6rem; }
