@@ -143,21 +143,3 @@ export function ScheduleModal({ day, room, onClose, onSaved }) {
     </div>
   )
 }
-
-/** Original line illustration for empty days. */
-export function EmptyArt() {
-  return (
-    <svg className="empty-art" viewBox="0 0 260 150" fill="none" aria-hidden="true">
-      <circle cx="210" cy="26" r="10" fill="#FFC21A" />
-      <path d="M150 40c10-22 30-26 42-18" stroke="#FFA000" strokeWidth="2" strokeLinecap="round" />
-      <path d="M78 70c-20-6-14-22 4-24s18-14 10-24" stroke="#cdbfa9" strokeWidth="2" strokeLinecap="round" />
-      <circle cx="62" cy="118" r="30" fill="#FFD9B0" />
-      <rect x="92" y="88" width="46" height="50" rx="14" fill="#FF8C00" opacity=".9" />
-      <path d="M138 100h8a8 8 0 0 1 0 16h-8" stroke="#FF8C00" strokeWidth="4" />
-      <rect x="160" y="62" width="78" height="76" rx="12" stroke="#e5781c" strokeWidth="2.5" fill="#fff7ec" />
-      <path d="M160 82h78" stroke="#e5781c" strokeWidth="2.5" />
-      <circle cx="182" cy="104" r="5" fill="#FFC21A" /><circle cx="199" cy="104" r="5" fill="#FF8C00" /><circle cx="216" cy="104" r="5" fill="#e5531c" opacity=".8" />
-      <path d="M20 139h226" stroke="#d9cdbb" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  )
-}

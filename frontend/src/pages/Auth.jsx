@@ -1,67 +1,27 @@
 import { useState } from 'react'
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth } from '../App.jsx'
 import Logo from '../components/Logo.jsx'
-import ThemeSwitcher from '../components/ThemeSwitcher.jsx'
-import { ArrowRight, Calendar, Check, MessageSquare, Video } from '../icons.jsx'
+import { DoodleCall } from '../components/Doodles.jsx'
 
-function Field({ label, aside, icon, ...props }) {
+function Field({ label, aside, ...props }) {
   return (
-    <label className="af">
-      <span className="af-top"><span>{label}</span>{aside}</span>
-      <span className="af-box"><span className="msym af-ico">{icon}</span><input {...props} /></span>
+    <label className="lg-field">
+      <span className="lg-field-top"><span>{label}</span>{aside}</span>
+      <input {...props} />
     </label>
-  )
-}
-
-function Showcase({ onGo }) {
-  return (
-    <div className="au-show">
-      <div className="au-orb o1" /><div className="au-orb o2" /><div className="au-orb o3" />
-      <div className="au-m au-m-top"><Logo size={40} /></div>
-      <div className="au-stage">
-      <div className="au-float f1">
-        <div className="f-call">
-          {['#e5781c', '#3f7d5c', '#6b5fd0', '#c2452d'].map((c, i) => <span key={i} style={{ background: c }}>{'ASMR'[i]}</span>)}
-        </div>
-        <div className="f-meta"><i className="pulse" /> Design sync · 4 in call</div>
-      </div>
-      <div className="au-float f2">
-        <div className="f-bubble in">Can we move standup to 10?</div>
-        <div className="f-bubble out">Done, invite updated 👍</div>
-      </div>
-      <div className="au-float f3"><b>10:00</b><span>Standup · 15 min</span></div>
-      </div>
-      <div className="au-copy">
-        <h1>Talk, plan and <span className="accent">meet</span>,<br />without the tab juggling.</h1>
-        <ul>
-          <li><MessageSquare size={18} /> Chats and groups with files and pins</li>
-          <li><Video size={18} /> Video meetings with a waiting room</li>
-          <li><Calendar size={18} /> A calendar that joins in one click</li>
-        </ul>
-        <div className="au-m au-cta">
-          <button className="btn primary au-submit" onClick={() => onGo('/login')}>Log in <ArrowRight size={18} /></button>
-          <button className="btn au-ghost" onClick={() => onGo('/signup')}>Create account</button>
-        </div>
-      </div>
-      <div className="au-m au-m-theme"><span>Appearance</span><ThemeSwitcher compact /></div>
-    </div>
   )
 }
 
 export default function Auth({ mode = 'login' }) {
   const { user, signIn } = useAuth()
   const loc = useLocation()
-  const nav = useNavigate()
   const [form, setForm] = useState({ name: '', email: '', password: '' })
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const signup = mode === 'signup'
-  // On phones the first thing people see is the landing page; the form comes after tapping Log in / Create account.
-  const welcome = !loc.state?.skip
-  const go = (path) => nav(path, { state: { ...loc.state, skip: true } })
 
   if (user) return <Navigate to={loc.state?.from || '/meet'} replace />
 
@@ -74,35 +34,37 @@ export default function Auth({ mode = 'login' }) {
   const field = (k) => ({ value: form[k], onChange: (e) => setForm({ ...form, [k]: e.target.value }) })
 
   return (
-    <div className={`au ${welcome ? 'welcome' : 'in-form'}`}>
-      <section className="au-form-side">
-        <div className="au-topbar"><Logo size={46} />
-          <button type="button" className="au-back" onClick={() => nav(mode === 'signup' ? '/signup' : '/login', { state: { ...loc.state, skip: false } })}>← Back</button></div>
-        <form className="au-form" onSubmit={submit} key={mode}>
-          <div className="au-head">
-            <h2>{signup ? 'Create your account' : 'Welcome back'}</h2>
-            <p className="muted">{signup ? 'It takes a few seconds. Your email is how people find you.' : 'Log in to pick up where you left off.'}</p>
+    <div className="lg">
+      <header className="lg-top"><Logo size={30} /></header>
+
+      <main className="lg-main">
+        <form className="lg-form" onSubmit={submit} key={mode}>
+          <div>
+            <h1>{signup ? 'Create your account' : 'Sign in'}</h1>
+            <p className="lg-lead">{signup ? 'Your email is how colleagues find you for chats and meetings.' : 'Continue to Caracal Connect.'}</p>
           </div>
-          {signup && <Field icon="person" label="Full name" required autoComplete="name" maxLength={60} placeholder="Ada Lovelace" {...field('name')} />}
-          <Field icon="mail" label="Email" type="email" required autoComplete="email" placeholder="you@company.com" {...field('email')} />
-          <Field icon="lock" label="Password" type={show ? 'text' : 'password'} required minLength={6} placeholder={signup ? 'At least 6 characters' : '••••••••'}
+          {signup && <Field label="Full name" required autoComplete="name" maxLength={60} {...field('name')} />}
+          <Field label="Email" type="email" required autoComplete="email" {...field('email')} />
+          <Field label="Password" type={show ? 'text' : 'password'} required minLength={6}
             autoComplete={signup ? 'new-password' : 'current-password'} {...field('password')}
-            aside={<button type="button" className="af-link" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>} />
+            placeholder={signup ? 'At least 6 characters' : undefined}
+            aside={<button type="button" className="lg-link" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>} />
           {error && <div className="error">{error}</div>}
-          <button className="btn primary au-submit" disabled={busy}>
-            {busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'} {!busy && <ArrowRight size={18} />}
-          </button>
-          <p className="au-switch muted">
-            {signup ? <>Already have an account? <Link to="/login" state={{ ...loc.state, skip: true }}>Log in</Link></>
-              : <>New to Connect? <Link to="/signup" state={{ ...loc.state, skip: true }}>Create an account</Link></>}
-          </p>
+          <div className="lg-actions">
+            {signup
+              ? <Link to="/login" className="btn ghost">Sign in instead</Link>
+              : <Link to="/signup" className="btn ghost">Create account</Link>}
+            <button className="btn primary" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</button>
+          </div>
         </form>
-        <div className="au-foot">
-          <div className="au-trust"><Check size={15} /> Encrypted passwords <Check size={15} /> No ads <Check size={15} /> Your data stays yours</div>
-          <span className="muted small">© {new Date().getFullYear()} Connect</span>
+
+        <div className="lg-art" aria-hidden="true">
+          <DoodleCall />
+          <p>Chats, groups, a calendar and video meetings in one place.</p>
         </div>
-      </section>
-      <Showcase onGo={go} />
+      </main>
+
+      <footer className="lg-foot"><span>© {new Date().getFullYear()} Caracal</span><span>Connect</span></footer>
     </div>
   )
 }

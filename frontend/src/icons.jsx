@@ -8,7 +8,7 @@ const make = (glyph, filled = false) => {
     const fill = weight ? weight === 'fill' : filled
     return (
       <span aria-hidden="true" {...rest} className={`msym ${className}`}
-        style={{ fontSize: size, width: size, height: size, fontVariationSettings: `'FILL' ${fill ? 1 : 0}, 'wght' ${weight === 'bold' ? 400 : 300}, 'GRAD' -25, 'opsz' ${Math.min(48, Math.max(20, size))}`, ...style }}>
+        style={{ fontSize: size, width: size, height: size, fontVariationSettings: `'FILL' ${fill ? 1 : 0}, 'wght' ${weight === 'bold' ? 500 : 400}, 'GRAD' 0, 'opsz' ${Math.min(48, Math.max(20, size))}`, ...style }}>
         {glyph}
       </span>
     )

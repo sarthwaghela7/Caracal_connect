@@ -10,7 +10,7 @@ import { useAuth } from '../App.jsx'
 import { useChat } from '../meet/chat.jsx'
 import { dayLabel, fileSize, shortDate, timeOf } from '../meet/format.js'
 import { Avatar, GroupAvatar, colorFor } from '../components/Tile.jsx'
-import { Emblem } from '../components/Logo.jsx'
+import { DoodleChat } from '../components/Doodles.jsx'
 import FilePreview, { FileGlyph } from '../components/FilePreview.jsx'
 
 const MAX_FILE = 25 * 1024 * 1024
@@ -696,7 +696,7 @@ function ChatView({ conv, jump, onBack, base }) {
           {loading && <div className="chat-empty"><div className="spinner" /></div>}
           {!loading && messages.length === 0 && (
             <div className="chat-empty">
-              <ConvAvatar c={conv} size="lg" />
+              <DoodleChat className="chat-doodle small" />
               <h3>{titleOf(conv)}</h3>
               <p className="muted small">{group ? `${conv.members.length} members` : conv.other.email}</p>
               <p className="muted">This is the start of your conversation. Say hello!</p>
@@ -872,7 +872,7 @@ export default function Chats({ kind = 'dm' }) {
 
           {!q && chat.loaded && mine.length === 0 && (
             <div className="list-empty-state">
-              <span className="feature-icon">{groups ? <Users size={20} /> : <UserPlus size={20} />}</span>
+              <DoodleChat className="chat-doodle tiny" />
               <b>{groups ? 'No groups yet' : 'No chats yet'}</b>
               <p className="muted small">{groups ? 'Create a group above and add people to talk together.' : 'Use the button above to find people by name or email.'}</p>
             </div>
@@ -885,7 +885,7 @@ export default function Chats({ kind = 'dm' }) {
       ) : (
         <section className="chat-view placeholder">
           <div className="chat-empty">
-            <Emblem size={64} />
+            <DoodleChat className="chat-doodle" />
             <h2>{groups ? 'Your groups' : 'Your messages'}</h2>
             <p className="muted">{groups
               ? 'Pick a group to catch up, or create one to bring people together. Pin important messages so nobody misses them.'

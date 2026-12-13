@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { Hand, Maximize2, MicOff, MonitorUp, Pin, PinOff, UserX } from '../icons.jsx'
 import Quality from './Quality.jsx'
 
-const COLORS = ['#F07A1A', '#E8A317', '#D9541E', '#8A5A2B', '#3F7D58', '#2F6F8F', '#6B4E9B', '#B23A48']
+const COLORS = ['#5c6bc0', '#00897b', '#e8710a', '#8d6e63', '#c2185b', '#7b1fa2', '#0288d1', '#689f38', '#d93025', '#5f6368']
 export const colorFor = (id = '') => COLORS[[...id].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length]
 
 export function Avatar({ id, name, size = 'sm' }) {

@@ -1,36 +1,11 @@
-import ThemeSwitcher from '../components/ThemeSwitcher.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ArrowRight, Calendar, CalendarPlus, Check, ChevronLeft, ChevronRight, Clock, Copy, Keyboard, Link2, Lightning, Pencil, Plus, Video, X } from '../icons.jsx'
+import { CalendarDots, CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, Keyboard, Link2, NewVideo, Pencil, Plus, Video, X } from '../icons.jsx'
 import { api } from '../api.js'
-import { useAuth } from '../App.jsx'
-import { useChat } from '../meet/chat.jsx'
-import { Emblem } from '../components/Logo.jsx'
+import { DoodleCalendar, DoodleCall, DoodleFree, DoodleLink } from '../components/Doodles.jsx'
 import { addDays, fmtTime, linkFor, onDay, roomEnd, roomStart, sameDay, ScheduleModal, startOfDay } from '../meet/schedule.jsx'
 
 const CODE = /[a-z]{3}-[a-z]{4}-[a-z]{3}/
-
-export function NewMenu({ onStart, onSchedule, onLink, big }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef()
-  useEffect(() => {
-    const h = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false)
-    document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h)
-  }, [])
-  const act = (f) => () => { setOpen(false); f() }
-  return (
-    <div className="new-menu" ref={ref}>
-      <button className={`btn primary new-btn ${big ? 'big' : ''}`} onClick={() => setOpen(!open)}><Plus size={16} /> New</button>
-      {open && (
-        <div className="menu-pop">
-          <button onClick={act(onStart)}><Lightning size={17} /><span><b>Start an instant meeting</b><small>Open a room right now</small></span></button>
-          <button onClick={act(onSchedule)}><CalendarPlus size={17} /><span><b>Schedule a meeting</b><small>Pick a date and time</small></span></button>
-          <button onClick={act(onLink)}><Link2 size={17} /><span><b>Create a link for later</b><small>Share it, join any time</small></span></button>
-        </div>
-      )}
-    </div>
-  )
-}
 
 export function useRooms() {
   const [rooms, setRooms] = useState([])
@@ -39,116 +14,98 @@ export function useRooms() {
   return [rooms, setRooms, load]
 }
 
-export function MeetingRow({ m, onEdit, onRemove }) {
+/** One meeting in an agenda list. `compact` stacks the actions under the title (narrow side panels). */
+export function MeetingRow({ m, onEdit, onRemove, compact }) {
   const nav = useNavigate()
   const [copied, setCopied] = useState(false)
   const now = new Date()
   const scheduled = !!m.starts_at
-  const soon = scheduled && roomStart(m) - now < 10 * 60000 && roomEnd(m) > now
-  const past = scheduled && roomEnd(m) < now && !m.participants
+  const live = m.participants > 0
+  const soon = scheduled && !live && roomStart(m) - now < 10 * 60000 && roomEnd(m) > now
+  const past = scheduled && roomEnd(m) < now && !live
   const copy = async () => { await navigator.clipboard.writeText(linkFor(m.code)); setCopied(true); setTimeout(() => setCopied(false), 1500) }
   return (
-    <div className={`agenda-row ${past ? 'past' : ''}`}>
-      <div className="agenda-time">
-        {scheduled ? <><b>{fmtTime(roomStart(m))}</b><span>{fmtTime(roomEnd(m))}</span></> : <span className="muted small">Any time</span>}
-      </div>
-      <i className={`agenda-bar ${m.participants ? 'live' : ''}`} />
-      <div className="grow ellipsis">
-        <b className="ellipsis">{m.title}</b>
-        <div className="muted small ellipsis">
-          {m.participants ? <span className="in-call">{m.participants} in call · </span> : null}{m.code}{m.notes ? ` · ${m.notes}` : ''}
+    <div className={`mrow ${compact ? 'compact' : ''} ${past ? 'past' : ''} ${live ? 'live' : ''}`}>
+      <span className="mrow-ico"><Video size={20} /></span>
+      <div className="mrow-main">
+        <div className="mrow-title">
+          <b className="ellipsis">{m.title}</b>
+          {live && <span className="status live">Live</span>}
+          {soon && <span className="status soon">Starting soon</span>}
+        </div>
+        <div className="mrow-sub ellipsis">
+          {scheduled ? `${fmtTime(roomStart(m))} – ${fmtTime(roomEnd(m))}` : 'Any time'}
+          {live ? ` · ${m.participants} in call` : ''} · {m.code}
         </div>
       </div>
-      <button className="icon-btn" title="Copy link" onClick={copy}>{copied ? <Check size={17} /> : <Copy size={17} />}</button>
-      {onEdit && scheduled && <button className="icon-btn" title="Edit" onClick={() => onEdit(m)}><Pencil size={17} /></button>}
-      {onRemove && <button className="icon-btn" title="Remove meeting" onClick={() => onRemove(m.code)}><X size={17} /></button>}
-      <button className={`btn small ${m.participants || soon ? 'primary' : ''}`} onClick={() => nav(`/room/${m.code}`)}>{m.participants ? 'Join now' : 'Join'}</button>
+      <div className="mrow-actions">
+        <button className="icon-btn" data-tip={copied ? 'Copied' : 'Copy link'} aria-label="Copy link" onClick={copy}>{copied ? <Check size={20} /> : <Copy size={20} />}</button>
+        {onEdit && scheduled && <button className="icon-btn" data-tip="Edit" aria-label="Edit" onClick={() => onEdit(m)}><Pencil size={20} /></button>}
+        {onRemove && <button className="icon-btn" data-tip="Remove" aria-label="Remove" onClick={() => onRemove(m.code)}><X size={20} /></button>}
+        <button className={`btn small ${live || soon ? 'primary' : ''}`} onClick={() => nav(`/room/${m.code}`)}>Join</button>
+      </div>
     </div>
   )
 }
 
-function greeting(h) { return h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening' }
-const mood = (h) => (h < 5 ? '🌙' : h < 12 ? '☀️' : h < 17 ? '🌤️' : h < 20 ? '🌇' : '🌙')
-
-/** A ticking clock: seconds are what make the page feel alive. */
-function LiveClock() {
-  const [t, setT] = useState(new Date())
-  useEffect(() => { const id = setInterval(() => setT(new Date()), 1000); return () => clearInterval(id) }, [])
-  const hm = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
-  return <div className="cx-clock" aria-label="Current time"><b>{hm}</b><span className="cx-sec">{String(t.getSeconds()).padStart(2, '0')}</span></div>
-}
-
-function Stat({ icon, value, label, hot, onClick }) {
+/** "New meeting" button with its three options. */
+function NewMenu({ onStart, onLink, onSchedule }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef()
+  useEffect(() => {
+    if (!open) return
+    const h = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false)
+    const k = (e) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', h); document.addEventListener('keydown', k)
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k) }
+  }, [open])
+  const act = (f) => () => { setOpen(false); f() }
   return (
-    <button className={`cx-stat ${hot ? 'hot' : ''}`} onClick={onClick}>
-      <span className="msym cx-stat-ico" aria-hidden="true">{icon}</span>
-      <b>{value}</b><small>{label}</small>
-    </button>
+    <div className="new-menu" ref={ref}>
+      <button className="btn primary mh-new" aria-expanded={open} onClick={() => setOpen(!open)}><NewVideo size={20} /> New meeting</button>
+      {open && (
+        <div className="menu-pop" role="menu">
+          <button role="menuitem" onClick={act(onLink)}><Link2 size={20} /> Create a meeting for later</button>
+          <button role="menuitem" onClick={act(onStart)}><Plus size={20} /> Start an instant meeting</button>
+          <button role="menuitem" onClick={act(onSchedule)}><CalendarPlus size={20} /> Schedule a meeting</button>
+        </div>
+      )}
+    </div>
   )
 }
-function until(ms) {
-  const m = Math.round(ms / 60000)
-  if (m <= 0) return 'now'
-  if (m < 60) return `in ${m} min`
-  const h = Math.floor(m / 60), r = m % 60
-  return h < 24 ? `in ${h}h${r ? ` ${r}m` : ''}` : `in ${Math.round(h / 24)} day${h >= 36 ? 's' : ''}`
-}
-const ROW = 56 // px per hour row; 5 rows are visible
 
-function HourWheel({ day, events, now, isToday, onJoin, onEdit, onRemove, onAdd }) {
-  const ref = useRef()
-  const [center, setCenter] = useState(0)
-  const byHour = (h) => events.filter((m) => roomStart(m).getHours() === h)
+const SLIDES = [
+  { art: DoodleCall, title: 'Meet face to face', text: 'Start a room in one click and bring in anyone who has the link.' },
+  { art: DoodleCalendar, title: 'Plan ahead', text: 'Schedule meetings and see the whole week at a glance in Calendar.' },
+  { art: DoodleLink, title: 'Share a link', text: 'Create a link now and use it whenever your team is ready.' },
+]
+
+function Carousel() {
+  const [i, setI] = useState(0)
+  const [paused, setPaused] = useState(false)
   useEffect(() => {
-    const first = events.length ? roomStart(events[0]).getHours() : isToday ? now.getHours() : 9
-    setCenter(first)
-    const id = requestAnimationFrame(() => { if (ref.current) ref.current.scrollTop = first * ROW })
-    return () => cancelAnimationFrame(id)
-  }, [day.getTime()])
-  const onScroll = () => setCenter(Math.max(0, Math.min(23, Math.round(ref.current.scrollTop / ROW))))
-  const go = (h) => ref.current?.scrollTo({ top: h * ROW, behavior: 'smooth' })
-  const evs = byHour(center)
+    if (paused) return
+    const t = setInterval(() => setI((n) => (n + 1) % SLIDES.length), 7000)
+    return () => clearInterval(t)
+  }, [paused])
+  const s = SLIDES[i], Art = s.art
+  const go = (n) => setI((n + SLIDES.length) % SLIDES.length)
   return (
-    <div className="wheel-wrap">
-      <div className="wheel" ref={ref} onScroll={onScroll}>
-        <div style={{ height: ROW * 2 }} />
-        {Array.from({ length: 24 }, (_, h) => {
-          const d = Math.abs(h - center)
-          const n = byHour(h).length
-          const nowHour = isToday && now.getHours() === h
-          return (
-            <button key={h} className={`wrow d${Math.min(d, 3)} ${nowHour ? 'now' : ''}`} style={{ height: ROW }} onClick={() => (d ? go(h) : onAdd(h))}>
-              <span className="wtime">{fmtTime(new Date(2000, 0, 1, h))}</span>
-              {n > 0 && <i className="wcount">{n}</i>}
-            </button>
-          )
-        })}
-        <div style={{ height: ROW * 2 }} />
+    <div className="art" onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
+      <div className="art-stage">
+        <button className="icon-btn art-nav prev" aria-label="Previous" onClick={() => go(i - 1)}><ChevronLeft size={24} /></button>
+        <div className="art-slide" key={i}><Art /><h3>{s.title}</h3><p>{s.text}</p></div>
+        <button className="icon-btn art-nav next" aria-label="Next" onClick={() => go(i + 1)}><ChevronRight size={24} /></button>
       </div>
-      <div className="wheel-marks" aria-hidden="true"><i /><i /></div>
-      <div className="wheel-detail" key={`${day.getTime()}-${center}`}>
-        {evs.length ? evs.map((m) => (
-          <div key={m.code} className={`wd-ev ${m.participants ? 'live' : ''}`}>
-            <div className="grow ellipsis"><b className="ellipsis">{m.title}</b>
-              <span>{fmtTime(roomStart(m))} – {fmtTime(roomEnd(m))}{m.participants ? ` · ${m.participants} in call` : ''}</span></div>
-            <button className="icon-btn sm" title="Edit" onClick={() => onEdit(m)}><Pencil size={15} /></button>
-            <button className="icon-btn sm" title="Remove" onClick={() => onRemove(m.code)}><X size={15} /></button>
-            <button className="btn small primary" onClick={() => onJoin(m)}>Join</button>
-          </div>
-        )) : (
-          <button className="wd-free" onClick={() => onAdd(center)}><Plus size={15} /> Free at {fmtTime(new Date(2000, 0, 1, center))}. Schedule something</button>
-        )}
-      </div>
+      <div className="art-dots">{SLIDES.map((x, n) => <button key={n} className={n === i ? 'on' : ''} aria-label={x.title} onClick={() => go(n)} />)}</div>
     </div>
   )
 }
 
 export default function Meet() {
   const nav = useNavigate()
-  const { user } = useAuth()
-  const { unreadDm, unreadGroups } = useChat()
-  const today = startOfDay(new Date())
   const [now, setNow] = useState(new Date())
+  const today = startOfDay(now)
   const [day, setDay] = useState(today)
   const [rooms, setRooms, load] = useRooms()
   const [code, setCode] = useState('')
@@ -164,6 +121,7 @@ export default function Meet() {
     try { nav(`/room/${(await api('/rooms', { method: 'POST', body: {} })).code}`) } catch (e) { setError(e.message) }
   }
   const linkLater = async () => {
+    setError('')
     try { const r = await api('/rooms', { method: 'POST', body: {} }); setRooms((rs) => [r, ...rs]); setCreated(r) } catch (e) { setError(e.message) }
   }
   const parsed = code.trim().toLowerCase().match(CODE)?.[0]
@@ -180,91 +138,77 @@ export default function Meet() {
 
   const events = onDay(rooms, day)
   const isToday = sameDay(day, today)
-  const live = rooms.find((r) => r.participants > 0)
-  const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now).sort((a, b) => a.starts_at - b.starts_at)[0]
-  const todayCount = onDay(rooms, today).filter((r) => roomEnd(r) > now).length
-
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i))
-  const weekCount = week.reduce((n, d) => n + onDay(rooms, d).length, 0)
+  const live = rooms.find((r) => r.participants > 0)
+  const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now && !(r.participants > 0)).sort((a, b) => a.starts_at - b.starts_at)[0]
   const focus = live || next
 
   return (
-    <div className="meet-page cx home-live">
-      <div className="meet-theme"><ThemeSwitcher compact /></div>
-      <section className="cx-left">
-        <div className="cx-hero">
-          <i className="orb o1" /><i className="orb o2" /><i className="orb o3" />
-          <Emblem size={120} className="cx-mark" />
-          <div className="cx-hero-top">
-            <p className="cx-date">{now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-            <LiveClock />
-          </div>
-          <h1 className="cx-hello">{greeting(now.getHours())},<br /><span className="accent">{user.name.split(' ')[0]}</span> <span className="wave" aria-hidden="true">{mood(now.getHours())}</span></h1>
-          <p className="cx-sub">
-            {todayCount ? `${todayCount} meeting${todayCount > 1 ? 's' : ''} still ahead today.` : 'Nothing else on the books today. A good time to catch up.'}
-          </p>
-          <div className="cx-stats">
-            <Stat icon="event" value={todayCount} label="Today" onClick={() => setDay(today)} hot={todayCount > 0} />
-            <Stat icon="date_range" value={weekCount} label="This week" onClick={() => nav('/calendar')} />
-            <Stat icon="mark_chat_unread" value={unreadDm + unreadGroups} label="Unread" onClick={() => nav('/chats')} hot={unreadDm + unreadGroups > 0} />
-          </div>
-        </div>
+    <div className="mh">
+      <header className="mh-top">
+        <span className="mh-time">{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+      </header>
 
-        <div className={`up-card ${live ? 'is-live' : ''}`}>
-          {focus ? <>
-            <div className="up-top">
-              <span className="up-tag">{live ? <><i className="pulse" /> Live now</> : 'Up next'}</span>
-              <span className="up-when">{live ? `${live.participants} in call` : until(roomStart(next) - now)}</span>
+      <div className="mh-hero">
+        <section className="mh-left">
+          <h1>Meetings for everyone on your team</h1>
+          <p className="mh-lead">Start a call, plan the week, and pick up the conversation in chat, all from one place.</p>
+          <div className="mh-cta">
+            <NewMenu onStart={startNow} onLink={linkLater} onSchedule={() => setSched({})} />
+            <form className="mh-code" onSubmit={join}>
+              <label className="mh-input">
+                <Keyboard size={22} />
+                <input placeholder="Enter a code or link" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Meeting code or link" />
+              </label>
+              <button className="btn ghost" disabled={!parsed}>Join</button>
+            </form>
+          </div>
+          {error && <div className="dash-error">{error}<button className="icon-btn sm" onClick={() => setError('')}><X size={16} /></button></div>}
+
+          {focus && (
+            <div className={`mh-next ${live ? 'is-live' : ''}`}>
+              <span className={`status ${live ? 'live' : 'next'}`}>{live ? 'Happening now' : 'Up next'}</span>
+              <div className="mh-next-main">
+                <b className="ellipsis">{focus.title}</b>
+                <span className="muted small">{live ? `${live.participants} in call` : `${sameDay(roomStart(focus), today) ? 'Today' : roomStart(focus).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${fmtTime(roomStart(focus))}`}</span>
+              </div>
+              <button className="icon-btn" aria-label="Copy link" data-tip={copied === focus.code ? 'Copied' : 'Copy link'} onClick={() => copy(focus.code)}>{copied === focus.code ? <Check size={20} /> : <Copy size={20} />}</button>
+              <button className="btn primary small" onClick={() => nav(`/room/${focus.code}`)}>Join</button>
             </div>
-            <b className="up-title ellipsis">{focus.title}</b>
-            <span className="muted small">{focus.starts_at ? `${roomStart(focus).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} · ${fmtTime(roomStart(focus))} – ${fmtTime(roomEnd(focus))}` : focus.code}</span>
-            <div className="up-actions">
-              <button className="btn primary small" onClick={() => nav(`/room/${focus.code}`)}><Video size={16} /> Join</button>
-              <button className="btn small" onClick={() => copy(focus.code)}>{copied === focus.code ? <Check size={16} /> : <Copy size={16} />} Copy link</button>
-            </div>
-          </> : <>
-            <div className="up-top"><span className="up-tag">Up next</span></div>
-            <b className="up-title">Your calendar is clear</b>
-            <span className="muted small">Plan something with your team, or take the quiet time.</span>
-          </>}
-        </div>
+          )}
+        </section>
 
-        <div className="cx-actions">
-          <button className="cx-act main" onClick={startNow}><span className="cx-ico"><Lightning size={20} /></span><b>Start now</b><small>Instant room</small></button>
-          <button className="cx-act c2" onClick={() => setSched({})}><span className="cx-ico"><CalendarPlus size={20} /></span><b>Schedule</b><small>Pick a time</small></button>
-          <button className="cx-act c3" onClick={linkLater}><span className="cx-ico"><Link2 size={20} /></span><b>Get a link</b><small>Use it later</small></button>
-        </div>
+        <section className="mh-right"><Carousel /></section>
+      </div>
 
-        <form className="cx-join" onSubmit={join}>
-          <Keyboard size={18} />
-          <input placeholder="Have a code? abc-defg-hij" value={code} onChange={(e) => setCode(e.target.value)} />
-          <button className="icon-btn go" disabled={!parsed} title="Join"><ArrowRight size={18} /></button>
-        </form>
-        {error && <div className="dash-error">{error}<button className="icon-btn sm" onClick={() => setError('')}><X size={14} /></button></div>}
-      </section>
-
-      <section className="cx-day">
-        <header className="cx-day-head">
-          <div>
-            <h3>{isToday ? 'Today' : day.toLocaleDateString([], { weekday: 'long' })}</h3>
-            <span className="muted small">{events.length ? `${events.length} scheduled` : 'Free all day'}</span>
-          </div>
-          <button className="icon-btn" title="Open calendar" onClick={() => nav('/calendar')}><Calendar size={18} /></button>
+      <section className="mh-agenda">
+        <header className="mh-agenda-head">
+          <h2>{isToday ? 'Today' : day.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
+          <button className="btn ghost small" onClick={() => nav('/calendar')}><CalendarDots size={18} /> Open calendar</button>
         </header>
-        <div className="day-pills">
+        <div className="mh-days" role="tablist" aria-label="Pick a day">
           {week.map((d) => {
             const n = onDay(rooms, d).length
             return (
-              <button key={d} className={`dpill ${sameDay(d, day) ? 'on' : ''}`} onClick={() => setDay(d)}>
+              <button key={d} role="tab" aria-selected={sameDay(d, day)} className={`mh-day ${sameDay(d, day) ? 'on' : ''}`} onClick={() => setDay(d)}>
                 {sameDay(d, today) ? 'Today' : d.toLocaleDateString([], { weekday: 'short', day: 'numeric' })}
                 {n > 0 && <i>{n}</i>}
               </button>
             )
           })}
         </div>
-        <HourWheel day={day} events={events} now={now} isToday={isToday}
-          onJoin={(m) => nav(`/room/${m.code}`)} onEdit={(m) => setSched({ room: m })} onRemove={remove}
-          onAdd={(h) => setSched({ day: new Date(day.getFullYear(), day.getMonth(), day.getDate(), h) })} />
+        {events.length ? (
+          <div className="mh-list">{events.map((m) => <MeetingRow key={m.code} m={m} onEdit={(r) => setSched({ room: r })} onRemove={remove} />)}</div>
+        ) : (
+          <div className="mh-empty">
+            <DoodleFree />
+            <div>
+              <b>{isToday ? 'Nothing else today' : 'Nothing scheduled'}</b>
+              <p className="muted">Enjoy the quiet, or plan something with your team.</p>
+              <button className="btn small" onClick={() => setSched({ day })}><CalendarPlus size={18} /> Schedule a meeting</button>
+            </div>
+          </div>
+        )}
       </section>
 
       {sched && <ScheduleModal day={sched.day || day} room={sched.room} onClose={() => setSched(null)}
@@ -272,17 +216,14 @@ export default function Meet() {
 
       {created && (
         <div className="modal-bg" onClick={() => setCreated(null)}>
-          <div className="card modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Here’s your meeting link</h3>
-            <p className="muted small">Share it with the people you want to meet. </p>
+          <div className="card modal mh-created" onClick={(e) => e.stopPropagation()}>
+            <div className="row between"><h3>Here’s your meeting link</h3><button className="icon-btn" aria-label="Close" onClick={() => setCreated(null)}><X size={22} /></button></div>
+            <p className="muted">Copy this link and send it to people you want to meet with. Save it so you can use it later, too.</p>
             <div className="linkbox">
               <span className="ellipsis">{linkFor(created.code)}</span>
-              <button className="btn small primary" onClick={() => copy(created.code)}>{copied === created.code ? 'Copied!' : 'Copy'}</button>
+              <button className="icon-btn" aria-label="Copy link" onClick={() => copy(created.code)}>{copied === created.code ? <Check size={20} /> : <Copy size={20} />}</button>
             </div>
-            <div className="row end">
-              <button className="btn ghost" onClick={() => setCreated(null)}>Close</button>
-              <button className="btn" onClick={() => nav(`/room/${created.code}`)}><Video size={16} /> Join now</button>
-            </div>
+            <div className="row end"><button className="btn ghost" onClick={() => nav(`/room/${created.code}`)}>Join now</button></div>
           </div>
         </div>
       )}

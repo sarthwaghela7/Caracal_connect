@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark" style="background:#202124;color-scheme:dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -9,22 +9,12 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="color-scheme" content="light dark" />
-    <script>
-      /* apply the saved theme before first paint (no flash) */
-      (function () {
-        try {
-          var p = localStorage.getItem("theme"); if (["light", "dark", "black", "system"].indexOf(p) < 0) p = "system";
-          var t = p === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : p;
-          document.documentElement.dataset.theme = t;
-          document.documentElement.style.colorScheme = t === "light" ? "light" : "dark";
-        } catch (e) {}
-      })();
-    </script>
-    <meta name="theme-color" content="#f7f3ec" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#202124" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700;800;900&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&display=swap" rel="stylesheet" />
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,200..500,0..1,-25..0&display=block" rel="stylesheet" />
   </head>
   <body>
