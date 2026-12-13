@@ -47,6 +47,55 @@ const bitrateFor = (peerCount, presenting) =>
 const senderFor = (pc, kind) =>
   pc.getTransceivers().find((t) => t.receiver.track?.kind === kind && t.direction !== 'stopped')?.sender
 
+/** Self-view window: drag it anywhere on the stage, or minimize it to a small bubble. */
+function FloatSelf({ children, name, id }) {
+  const box = useRef(null)
+  const [pos, setPos] = useState(null) // null = default corner; else { x, y } inside the stage
+  const [min, setMin] = useState(false)
+  const drag = useRef(null)
+
+  const onDown = (e) => {
+    if (e.target.closest('button')) return
+    const el = box.current; const par = el.offsetParent
+    const r = el.getBoundingClientRect(); const pr = par.getBoundingClientRect()
+    drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, pr, w: r.width, h: r.height, moved: false }
+    el.setPointerCapture(e.pointerId)
+  }
+  const onMove = (e) => {
+    const d = drag.current; if (!d) return
+    d.moved = true
+    const x = Math.min(Math.max(0, e.clientX - d.pr.left - d.dx), d.pr.width - d.w)
+    const y = Math.min(Math.max(0, e.clientY - d.pr.top - d.dy), d.pr.height - d.h)
+    setPos({ x, y })
+  }
+  const onUp = () => { drag.current = null }
+  // keep it inside the stage if the window is resized
+  useEffect(() => {
+    const fix = () => {
+      const el = box.current; if (!el || !pos) return
+      const par = el.offsetParent; if (!par) return
+      setPos((p) => p && ({ x: Math.min(p.x, Math.max(0, par.clientWidth - el.offsetWidth)), y: Math.min(p.y, Math.max(0, par.clientHeight - el.offsetHeight)) }))
+    }
+    addEventListener('resize', fix); return () => removeEventListener('resize', fix)
+  }, [pos])
+
+  return (
+    <div ref={box} className={`float-self ${min ? 'min' : ''}`} style={pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : undefined}
+      onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+      {min ? (
+        <button className="float-bubble" onClick={() => setMin(false)} title="Show my video">
+          <Avatar id={id} name={name} size="lg" /><span className="msym">open_in_full</span>
+        </button>
+      ) : (
+        <>
+          {children}
+          <button className="float-min" onClick={() => setMin(true)} title="Minimize my video"><span className="msym">remove</span></button>
+        </>
+      )}
+    </div>
+  )
+}
+
 function RemoteAudio({ stream, sinkId }) {
   const ref = useRef(null)
   useEffect(() => {
@@ -130,6 +179,7 @@ export default function Room() {
   const [readyCard, setReadyCard] = useState(true)
   const [lastSpeaker, setLastSpeaker] = useState(null)
   const [chatPops, setChatPops] = useState([])
+  const [floatPref, setFloatPref] = useState(() => localStorage.getItem('floatSelf') !== '0')
 
   // ---------- refs ----------
   const ws = useRef(null)
@@ -542,18 +592,22 @@ export default function Room() {
 
   const pin = everyone.find((p) => p.id === pinned) ? pinned : null
   const presenter = others.find((p) => p.screen) || (screen ? me : null)
+  // with someone else in the call, my own video floats (draggable / minimizable) instead of taking a grid slot
+  const selfFloat = floatPref && others.length > 0 && !screen && pin !== user.id
+  const layoutPeople = selfFloat ? others : everyone
   const mainId = pin || presenter?.id || (peers[lastSpeaker] ? lastSpeaker : others[0]?.id) || user.id
 
   let mode = layout
   if (layout === 'auto') mode = pin || presenter ? 'sidebar' : others.length === 1 ? 'pip' : 'tiled'
   if ((mode === 'tiled' || mode === 'pip') && pin) mode = 'sidebar'
   if (everyone.length === 1) mode = 'tiled'
+  if (selfFloat && mode === 'pip' && others.length > 1) mode = 'tiled'
 
   const [stageRef, stageSize] = useSize()
-  const grid = useGrid(stageSize, everyone.length, GAP)
-  const ordered = [...everyone].sort((a, b) => (b.hand - a.hand) || (speaking.has(b.id) - speaking.has(a.id)))
-  const overflow = everyone.length - grid.visible
-  const gridTiles = overflow > 0 ? ordered.slice(0, grid.visible - 1) : everyone
+  const grid = useGrid(stageSize, layoutPeople.length, GAP)
+  const ordered = [...layoutPeople].sort((a, b) => (b.hand - a.hand) || (speaking.has(b.id) - speaking.has(a.id)))
+  const overflow = layoutPeople.length - grid.visible
+  const gridTiles = overflow > 0 ? ordered.slice(0, grid.visible - 1) : layoutPeople
 
   const removePeer = (p) => { if (confirm(`Remove ${p.name} from the meeting?`)) send({ type: 'remove', id: p.id }) }
   const tileProps = (p, extra = {}) => ({
@@ -642,7 +696,7 @@ export default function Room() {
 
   // ---------- meeting ----------
   const mainP = everyone.find((p) => p.id === mainId) || me
-  const strip = everyone.filter((p) => p.id !== mainP.id)
+  const strip = layoutPeople.filter((p) => p.id !== mainP.id)
 
   return (
     <div className="room">
@@ -676,7 +730,7 @@ export default function Room() {
               </div>
             </div>
           )}
-          {mode === 'pip' && (<><Tile {...tileProps(others[0], { className: 'fill' })} /><Tile {...tileProps(me, { className: 'pip-self' })} /></>)}
+          {mode === 'pip' && <Tile {...tileProps(others[0], { className: 'fill' })} />}
           {mode === 'spotlight' && <Tile {...tileProps(mainP, { className: 'fill' })} />}
           {mode === 'sidebar' && (
             <>
@@ -684,6 +738,8 @@ export default function Room() {
               <div className="filmstrip">{strip.map((p) => <Tile {...tileProps(p, { className: 'strip' })} />)}</div>
             </>
           )}
+
+          {selfFloat && <FloatSelf id={user.id} name={user.name}><Tile {...tileProps(me, { className: 'fill pip-self' })} /></FloatSelf>}
 
           {everyone.length === 1 && readyCard && (
             <div className="card ready-card">
@@ -855,6 +911,7 @@ export default function Room() {
                   {menu === 'more' ? (
                     <>
                       <button className="pop-item" onClick={() => setMenu('layout')}><LayoutGrid size={18} /><div>Change layout<div className="muted small">{LAYOUTS.find((l) => l.id === layout)?.label}</div></div></button>
+                      <button className="pop-item" onClick={() => { const v = !floatPref; setFloatPref(v); localStorage.setItem('floatSelf', v ? '1' : '0'); setMenu(null) }}><span className="msym">picture_in_picture_alt</span><div>{floatPref ? 'Show my video in the grid' : 'Float my video'}<div className="muted small">{floatPref ? 'Instead of a movable window' : 'Movable, minimizable window'}</div></div></button>
                       <button className="pop-item" onClick={toggleRec}><span className="msym" style={{ color: 'var(--danger)' }}>{rec.recording ? 'stop_circle' : 'fiber_manual_record'}</span><div>{rec.recording ? 'Stop recording' : 'Record meeting'}<div className="muted small">{rec.recording ? 'Saves the video to this device' : 'Saved to this device as a video file'}</div></div></button>
                       <button className="pop-item" onClick={toggleFullscreen}><Expand size={18} /><div>{document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</div></button>
                       <button className="pop-item" onClick={() => { copyLink(); setMenu(null); toast('Meeting link copied') }}><Copy size={18} /><div>Copy meeting link</div></button>
