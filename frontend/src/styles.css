@@ -1468,3 +1468,10 @@ button.tile-action, .tile-head { gap: .75rem; padding: .8rem .95rem; }
   box-shadow: var(--shadow); animation: pop .18s ease-out; }
 .chat-pop b { font-size: .78rem; font-weight: 600; opacity: .75; }
 .chat-pop span { font-size: .9rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; word-break: break-word; }
+
+/* schedule dialog: the Schedule / Save button must always be reachable */
+.sched-actions { position: sticky; bottom: -1px; background: var(--surface); padding: .7rem 0 .2rem; margin-top: .2rem; z-index: 5; }
+@media (max-height: 820px) { .sched-modal { max-height: calc(100dvh - 1.5rem); overflow-y: auto !important; } }
+.app-toast { position: fixed; left: 50%; top: 22px; transform: translateX(-50%); z-index: 200; background: var(--toast, #26211a); color: #fff; padding: .7rem 1.2rem;
+  border-radius: 999px; font-weight: 500; font-size: .92rem; box-shadow: var(--shadow); animation: pop .18s ease-out; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity .35s; }
+.app-toast.out { opacity: 0; }

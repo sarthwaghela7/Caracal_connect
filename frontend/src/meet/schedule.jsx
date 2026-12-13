@@ -102,6 +102,15 @@ const TIMES = Array.from({ length: 96 }, (_, i) => {
 const DURATIONS = [15, 30, 45, 60, 90, 120].map((m) => ({ value: m, label: m < 60 ? `${m} min` : `${m / 60} hr${m > 60 ? 's' : ''}` }))
 
 /** Create or edit a scheduled meeting. */
+/** Small confirmation banner that survives the modal closing. */
+export function flashToast(text) {
+  const el = document.createElement('div')
+  el.className = 'app-toast'; el.textContent = text
+  document.body.appendChild(el)
+  setTimeout(() => el.classList.add('out'), 3200)
+  setTimeout(() => el.remove(), 3600)
+}
+
 export function ScheduleModal({ day, room, onClose, onSaved }) {
   const init = room?.starts_at ? roomStart(room) : defaultStart(day)
   const [title, setTitle] = useState(room?.title || '')
@@ -118,6 +127,7 @@ export function ScheduleModal({ day, room, onClose, onSaved }) {
     const body = { title, starts_at, duration: Number(duration), notes }
     try {
       const r = room ? await api(`/rooms/${room.code}`, { method: 'PATCH', body }) : await api('/rooms', { method: 'POST', body })
+      flashToast(room ? `Meeting updated: ${r.title}` : `Meeting scheduled: ${r.title}`)
       onSaved(r)
     } catch (err) { setError(err.message); setBusy(false) }
   }
@@ -135,7 +145,7 @@ export function ScheduleModal({ day, room, onClose, onSaved }) {
         </div>
         <textarea placeholder="Notes or agenda (optional)" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
         {error && <p className="error small">{error}</p>}
-        <div className="row end">
+        <div className="row end sched-actions">
           <button type="button" className="btn ghost" onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={busy}>{busy ? 'Saving…' : room ? 'Save' : 'Schedule'}</button>
         </div>
