@@ -12,7 +12,7 @@ const videoC = (id, facing) => ({ ...VIDEO, ...(facing ? { facingMode: { ideal: 
 /**
  * Owns the local camera/mic stream, device lists and device switching.
  * `onTrack(kind, track)` is called when a device switch produces a new track,
- * so the caller can swap it into every peer connection.
+ * so the caller can publish it to the meeting.
  */
 export function useMedia(onTrack) {
   const prefs = useRef(loadPrefs())

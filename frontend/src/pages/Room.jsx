@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { ConnectionQuality, Room as LkRoom, RoomEvent, Track } from 'livekit-client'
 import {
   Check, Copy, Expand, Hand, Keyboard, LayoutGrid, LayoutPanelLeft, Maximize, MessageSquare, Mic, MicOff,
   MonitorUp, MoreVertical, PhoneOff, Pin, PinOff, Send, Settings as Cog, Sparkles, UserCheck, UserX, Users,
@@ -17,9 +18,6 @@ import { useMedia } from '../meet/useMedia.js'
 import { useLevel } from '../meet/useLevel.js'
 import { useRecorder } from '../meet/useRecorder.js'
 
-const FALLBACK_ICE = { iceServers: [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
-] }
 const GAP = 8
 const TERMINAL = ['error', 'denied', 'removed', 'replaced', 'left', 'ended']
 const LAYOUTS = [
@@ -38,14 +36,6 @@ const SHORTCUTS = [
   [`${MOD} + Alt + P`, 'Open / close people'],
   ['Double-click a tile', 'Full screen that tile'],
 ]
-
-/** Bitrate cap per outgoing video stream; mesh calls send one copy per person. */
-const bitrateFor = (peerCount, presenting) =>
-  presenting ? 2_500_000 : peerCount <= 1 ? 1_800_000 : peerCount <= 3 ? 900_000 : peerCount <= 6 ? 500_000 : 300_000
-
-/** The sender for a media kind, found via its transceiver so it works even when its track is null. */
-const senderFor = (pc, kind) =>
-  pc.getTransceivers().find((t) => t.receiver.track?.kind === kind && t.direction !== 'stopped')?.sender
 
 /** Self-view window: drag it anywhere on the stage, or minimize it to a small bubble. */
 function FloatSelf({ children, name, id }) {
@@ -158,7 +148,8 @@ export default function Room() {
   const [hostPresent, setHostPresent] = useState(false)
   const [waitingRoom, setWaitingRoom] = useState(true)
   const [lobby, setLobby] = useState([])
-  const [peers, setPeers] = useState({}) // id -> {id,name,audio,video,screen,hand,stream,conn,quality}
+  const [peers, setPeers] = useState({}) // id -> {id,name,audio,video,screen,hand} (from the meeting socket)
+  const [rtc, setRtc] = useState({}) // id -> {stream,conn,quality} (from the LiveKit SFU)
   const [reconnecting, setReconnecting] = useState(false)
   const [online, setOnline] = useState(navigator.onLine)
   const [joinedAt, setJoinedAt] = useState(null)
@@ -183,8 +174,9 @@ export default function Room() {
 
   // ---------- refs ----------
   const ws = useRef(null)
-  const pcs = useRef({}) // id -> { pc, initiator, timers }
-  const iceConfig = useRef(FALLBACK_ICE)
+  const lk = useRef(null) // LiveKit room (SFU): we publish once, it forwards to everyone
+  const pubs = useRef({}) // kind -> published local track
+  const lkChain = useRef(Promise.resolve())
   const screenTrack = useRef(null)
   const chain = useRef(Promise.resolve())
   const retry = useRef(0)
@@ -200,15 +192,12 @@ export default function Room() {
     setDiag((d) => [...d.slice(-80), `${t} ${line}`])
   }, [])
 
-  const media = useMedia((kind, track) => {
-    if (kind === 'video' && screenTrack.current) return // keep presenting; camera swap applies after
-    Object.values(pcs.current).forEach(({ pc }) =>
-      senderFor(pc, kind)?.replaceTrack(track))
-  })
+  const media = useMedia((kind, track) => publish(kind, track))
 
   const isHost = hostId === user.id
   const send = (m) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify(m))
   const patchPeer = (id, p) => setPeers((s) => ({ ...s, [id]: { ...s[id], id, ...p } }))
+  const patchRtc = (id, p) => setRtc((s) => ({ ...s, [id]: { ...s[id], ...p } }))
 
   const toast = useCallback((text) => {
     const id = Math.random()
@@ -216,139 +205,68 @@ export default function Room() {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500)
   }, [])
 
-  // ---------- peer connections ----------
-  const clearTimers = (e) => { clearTimeout(e?.restartTimer); clearTimeout(e?.rebuildTimer) }
-
-  const closePc = (id) => {
-    const e = pcs.current[id]
-    if (!e) return
-    clearTimers(e); e.pc.close(); delete pcs.current[id]
-  }
-  const closePeer = (id) => { closePc(id); setPeers((s) => { const n = { ...s }; delete n[id]; return n }) }
-
-  const applyBitrate = useCallback(() => {
-    const count = Object.keys(pcs.current).length
-    const cap = bitrateFor(count, !!screenTrack.current)
-    for (const { pc } of Object.values(pcs.current)) {
-      const sender = senderFor(pc, 'video')
-      if (!sender?.track) continue
-      const params = sender.getParameters()
-      if (!params.encodings?.length) params.encodings = [{}]
-      if (params.encodings[0].maxBitrate === cap) continue
-      params.encodings[0].maxBitrate = cap
-      sender.setParameters(params).catch(() => {})
-    }
-  }, [])
-
-  const offerTo = async (id, restart = false) => {
-    const e = pcs.current[id]
-    if (!e) return
-    await e.pc.setLocalDescription(await e.pc.createOffer(restart ? { iceRestart: true } : undefined))
-    send({ type: 'offer', to: id, data: e.pc.localDescription, restart })
+  // ---------- media via LiveKit (SFU) ----------
+  /** Publish (or replace / remove) one of my tracks. Serialized so quick toggles can't race. */
+  function publish(kind, track) {
+    lkChain.current = lkChain.current.then(async () => {
+      const lp = lk.current?.localParticipant
+      if (!lp) return
+      const old = pubs.current[kind]
+      if (old) { pubs.current[kind] = null; try { await lp.unpublishTrack(old, false) } catch {} }
+      if (!track) return
+      const opts = kind === 'screen'
+        ? { source: Track.Source.ScreenShare, videoEncoding: { maxBitrate: 2_500_000, maxFramerate: 15 } }
+        : { source: kind === 'audio' ? Track.Source.Microphone : Track.Source.Camera }
+      try { pubs.current[kind] = (await lp.publishTrack(track, opts)).track } catch (e) { log(`publish ${kind} failed: ${e.message}`) }
+    }).catch(() => {})
+    return lkChain.current
   }
 
-  const makePc = useCallback((id, offerer = true) => {
-    closePc(id)
-    const pc = new RTCPeerConnection(iceConfig.current)
-    const tag = `${(peersRef.current[id]?.name || id).split(' ')[0]}`
-    const srv = iceConfig.current.iceServers || []
-    log(`[${tag}] new connection as ${offerer ? 'offerer' : 'answerer'}; ICE servers: ${srv.length}, TURN: ${srv.filter((x) => [].concat(x.urls).some((u) => /^turns?:/.test(u))).length}`)
-    pc.oniceconnectionstatechange = () => log(`[${tag}] ice: ${pc.iceConnectionState}`)
-    pc.onicegatheringstatechange = () => log(`[${tag}] gathering: ${pc.iceGatheringState}`)
-    pc.onsignalingstatechange = () => log(`[${tag}] signaling: ${pc.signalingState}`)
-    pc.onicecandidateerror = (e) => log(`[${tag}] ICE server error ${e.errorCode} ${e.errorText || ''} ${e.url || ''}`)
-    // the side with the lower id drives ICE restarts, so both sides never restart at once
-    const entry = { pc, initiator: user.id < id, offerer, pending: [] }
-    // never leave a call half-connected: if it hasn't come up in 8 s, the original offerer rebuilds it
-    entry.rebuildTimer = setTimeout(() => {
-      if (pcs.current[id] !== entry || pc.connectionState === 'connected') return
-      if (offerer) { makePc(id, true); offerTo(id).catch(() => {}) } else send({ type: 'retry', to: id })
-    }, 8000)
-    pcs.current[id] = entry
-    const stream = media.streamRef.current
-    stream.getTracks().forEach((t) => {
-      const track = t.kind === 'video' && screenTrack.current ? screenTrack.current : t
-      pc.addTrack(track, stream)
+  const QUALITY = { [ConnectionQuality.Excellent]: 'good', [ConnectionQuality.Good]: 'good', [ConnectionQuality.Poor]: 'fair', [ConnectionQuality.Lost]: 'poor' }
+
+  /** One stream per person: their mic + (their screen if presenting, else their camera). */
+  const syncRemote = (part) => {
+    let aud; let cam; let scr
+    part.trackPublications.forEach((pub) => {
+      const t = pub.isSubscribed && pub.track?.mediaStreamTrack
+      if (!t) return
+      if (pub.source === Track.Source.Microphone) aud = t
+      else if (pub.source === Track.Source.ScreenShare) scr = t
+      else if (pub.kind === 'video') cam = t
     })
-    // always negotiate both kinds, so we can still hear/see the other side
-    // (and add our mic/camera later) even if we joined without one
-    if (offerer) ['audio', 'video'].forEach((kind) => {
-      if (!pc.getTransceivers().some((t) => t.receiver.track?.kind === kind)) pc.addTransceiver(kind, { direction: 'sendrecv', streams: [stream] })
-    })
-    pc.onicecandidate = (e) => {
-      if (!e.candidate) return log(`[${tag}] finished gathering my candidates`)
-      log(`[${tag}] my candidate: ${/ typ (\w+)/.exec(e.candidate.candidate)?.[1] || '?'}`)
-      send({ type: 'ice', to: id, data: e.candidate })
-    }
-    pc.ontrack = (e) => {
-      // some browsers omit the stream; keep one MediaStream per peer and add tracks to it
-      let st = e.streams[0]
-      if (!st) {
-        st = entry.remote || (entry.remote = new MediaStream())
-        if (!st.getTracks().includes(e.track)) st.addTrack(e.track)
-      }
-      entry.remote = st
-      e.track.onunmute = () => patchPeer(id, { stream: st, t: Date.now() })
-      patchPeer(id, { stream: st, t: Date.now() })
-    }
-    pc.onconnectionstatechange = () => {
-      if (pcs.current[id] !== entry) return
-      const s = pc.connectionState
-      log(`[${tag}] connection: ${s}`)
-      if (s === 'connected') {
-        clearTimers(entry)
-        patchPeer(id, { conn: 'connected' })
-        applyBitrate()
-      } else if (s === 'disconnected') {
-        patchPeer(id, { conn: 'reconnecting' })
-        clearTimeout(entry.restartTimer)
-        entry.restartTimer = setTimeout(() => actions.current.restart(id), 2500)
-      } else if (s === 'failed') {
-        patchPeer(id, { conn: 'reconnecting' })
-        actions.current.restart(id)
-      } else if (s === 'connecting' || s === 'new') {
-        patchPeer(id, { conn: peersRef.current[id]?.conn === 'connected' ? 'reconnecting' : 'connecting' })
-      }
-    }
-    return entry
-  }, [applyBitrate])
-
-  /** ICE restart first; if that doesn't recover in 10 s, rebuild the connection from scratch. */
-  actions.current.restart = (id) => {
-    const e = pcs.current[id]
-    if (!e || e.pc.connectionState === 'connected' || ws.current?.readyState !== 1) return
-    if (!e.initiator) return // the other side drives recovery
-    offerTo(id, true).catch(() => {})
-    clearTimeout(e.rebuildTimer)
-    e.rebuildTimer = setTimeout(() => {
-      if (pcs.current[id] !== e || e.pc.connectionState === 'connected') return
-      makePc(id); offerTo(id).catch(() => {})
-    }, 10000)
+    patchRtc(part.identity, { stream: new MediaStream([aud, scr || cam].filter(Boolean)), conn: 'connected' })
   }
 
-  // connection quality from WebRTC stats
-  useEffect(() => {
-    if (phase !== 'in') return
-    const t = setInterval(async () => {
-      for (const [id, e] of Object.entries(pcs.current)) {
-        try {
-          const stats = await e.pc.getStats()
-          let rtt = null; let lost = 0; let recv = 0
-          stats.forEach((r) => {
-            if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && r.currentRoundTripTime != null) rtt = r.currentRoundTripTime * 1000
-            if (r.type === 'inbound-rtp') { lost += r.packetsLost || 0; recv += r.packetsReceived || 0 }
-          })
-          const dl = lost - (e.lost || 0); const dr = recv - (e.recv || 0)
-          e.lost = lost; e.recv = recv
-          const loss = dl + dr > 0 ? dl / (dl + dr) : 0
-          const q = e.pc.connectionState !== 'connected' ? 'poor'
-            : (rtt ?? 0) > 450 || loss > 0.08 ? 'poor' : (rtt ?? 0) > 220 || loss > 0.025 ? 'fair' : 'good'
-          if (peersRef.current[id]?.quality !== q) patchPeer(id, { quality: q })
-        } catch {}
-      }
-    }, 3000)
-    return () => clearInterval(t)
-  }, [phase])
+  const connectMedia = async () => {
+    if (lk.current && lk.current.state !== 'disconnected') return
+    let cfg
+    try { cfg = await api(`/rooms/${code}/livekit-token`, { method: 'POST' }) } catch (e) { log(`media token failed: ${e.message}`); toast(e.message); return }
+    const room = new LkRoom({ dynacast: true })
+    lk.current = room
+    room
+      .on(RoomEvent.ParticipantConnected, syncRemote)
+      .on(RoomEvent.TrackSubscribed, (_t, _p, part) => syncRemote(part))
+      .on(RoomEvent.TrackUnsubscribed, (_t, _p, part) => syncRemote(part))
+      .on(RoomEvent.ParticipantDisconnected, (part) => setRtc((s) => { const n = { ...s }; delete n[part.identity]; return n }))
+      .on(RoomEvent.ConnectionQualityChanged, (q, part) => part && !part.isLocal && patchRtc(part.identity, { quality: QUALITY[q] || 'good' }))
+      .on(RoomEvent.Reconnecting, () => { log('media: reconnecting'); setRtc((s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, { ...v, conn: 'reconnecting' }]))) })
+      .on(RoomEvent.Reconnected, () => { log('media: reconnected'); room.remoteParticipants.forEach(syncRemote) })
+      .on(RoomEvent.Disconnected, () => {
+        if (lk.current !== room || phaseRef.current !== 'in') return
+        log('media: disconnected, retrying')
+        setTimeout(() => { if (lk.current === room && phaseRef.current === 'in') connectMedia() }, 2000)
+      })
+    try {
+      await room.connect(cfg.url, cfg.token)
+      log(`media: connected, ${room.remoteParticipants.size} other(s) here`)
+      const s = media.streamRef.current
+      pubs.current = {}
+      lkChain.current = Promise.resolve()
+      for (const t of s.getTracks()) await publish(t.kind === 'audio' ? 'audio' : 'video', t)
+      if (screenTrack.current) await publish('screen', screenTrack.current)
+      room.remoteParticipants.forEach(syncRemote)
+    } catch (e) { log(`media connect failed: ${e.message}`); toast('Couldn’t connect audio/video'); room.disconnect(); if (lk.current === room) lk.current = null }
+  }
 
   // ---------- signaling socket (auto-reconnecting) ----------
   const handle = async (m) => {
@@ -360,15 +278,15 @@ export default function Room() {
       case 'replaced': setPhase('replaced'); break
       case 'ended': phaseRef.current = 'ended'; setPhase('ended'); break
       case 'welcome': {
-        // fresh session (first join or reconnect): rebuild every connection
-        Object.keys(pcs.current).forEach(closePc)
-        setPeers(Object.fromEntries(m.peers.map((p) => [p.id, { ...p, conn: 'connecting' }])))
+        // first join or reconnect: refresh who is here, and (re)connect media if it isn't up
+        setPeers(Object.fromEntries(m.peers.map((p) => [p.id, p])))
         setPhase('in'); setReconnecting(false); retry.current = 0
         setHostId(m.host_id); setWaitingRoom(m.waiting_room)
         setJoinedAt((t) => t || Date.now())
         const s = media.streamRef.current
         send({ type: 'state', audio: !!s.getAudioTracks()[0]?.enabled, video: !!s.getVideoTracks()[0]?.enabled, screen: !!screenTrack.current, hand: actions.current.hand })
-        for (const p of m.peers) { makePc(p.id, true); await offerTo(p.id) } // newcomer offers to everyone here
+        phaseRef.current = 'in'
+        connectMedia()
         break
       }
       case 'lobby': setLobby(m.list); break
@@ -376,7 +294,7 @@ export default function Room() {
       case 'force-mute': actions.current.forceMute(); break
       case 'peer-joined':
         if (!peersRef.current[m.peer.id]) toast(`${m.peer.name} joined`)
-        patchPeer(m.peer.id, { ...m.peer, conn: 'connecting' })
+        patchPeer(m.peer.id, m.peer)
         break
       case 'peer-state':
         if (m.peer.hand && !peersRef.current[m.peer.id]?.hand) toast(`${m.peer.name} raised a hand`)
@@ -385,40 +303,7 @@ export default function Room() {
       case 'peer-left': {
         const name = peersRef.current[m.id]?.name
         if (name) toast(`${name} left`)
-        closePeer(m.id)
-        break
-      }
-      case 'offer': {
-        log('got offer')
-        let e = pcs.current[m.from]
-        if (!m.restart || !e) e = makePc(m.from, false)
-        await e.pc.setRemoteDescription(m.data)
-        // let us send on every offered kind, so a mic/camera added later reaches them
-        e.pc.getTransceivers().forEach((t) => { if (t.direction === 'recvonly') t.direction = 'sendrecv' })
-        for (const c of e.pending.splice(0)) { try { await e.pc.addIceCandidate(c) } catch {} }
-        await e.pc.setLocalDescription(await e.pc.createAnswer())
-        send({ type: 'answer', to: m.from, data: e.pc.localDescription })
-        break
-      }
-      case 'answer': {
-        log('got answer')
-        const e = pcs.current[m.from]
-        if (e?.pc.signalingState === 'have-local-offer') {
-          await e.pc.setRemoteDescription(m.data)
-          for (const c of e.pending.splice(0)) { try { await e.pc.addIceCandidate(c) } catch {} }
-        }
-        break
-      }
-      case 'retry': {
-        if (pcs.current[m.from]?.pc.connectionState !== 'connected') { makePc(m.from, true); await offerTo(m.from) }
-        break
-      }
-      case 'ice': {
-        const e = pcs.current[m.from]
-        if (!e) break
-        log(`their candidate: ${/ typ (\w+)/.exec(m.data?.candidate || '')?.[1] || '?'}`)
-        if (!e.pc.remoteDescription) { e.pending.push(m.data); break } // candidate beat the offer/answer
-        try { await e.pc.addIceCandidate(m.data) } catch {}
+        setPeers((s) => { const n = { ...s }; delete n[m.id]; return n })
         break
       }
       case 'chat':
@@ -458,7 +343,6 @@ export default function Room() {
   // load room + ICE config + media for the pre-join screen
   useEffect(() => {
     api(`/rooms/${code}`).then(setRoom).catch((e) => { setError(e.message); setPhase('error') })
-    api('/ice').then((c) => { iceConfig.current = c }).catch(() => {})
     media.start()
     const up = () => { setOnline(true); if (ws.current?.readyState !== 1 && !TERMINAL.includes(phaseRef.current) && phaseRef.current !== 'prejoin') connect() }
     const down = () => setOnline(false)
@@ -468,7 +352,7 @@ export default function Room() {
       phaseRef.current = 'left'
       clearTimeout(retryTimer.current)
       ws.current?.close()
-      Object.keys(pcs.current).forEach(closePc)
+      lk.current?.disconnect(); lk.current = null
       screenTrack.current?.stop()
     }
   }, [code, connect])
@@ -493,6 +377,7 @@ export default function Room() {
     phaseRef.current = 'left'
     send({ type: 'bye' })
     ws.current?.close()
+    lk.current?.disconnect()
     nav('/')
   }
   const endForAll = () => {
@@ -515,15 +400,11 @@ export default function Room() {
   actions.current.hand = hand
   const toggleHand = () => { setHand(!hand); send({ type: 'state', hand: !hand }) }
 
-  const replaceVideo = (track) =>
-    Object.values(pcs.current).forEach(({ pc }) => senderFor(pc, 'video')?.replaceTrack(track))
   const stopScreen = () => {
     screenTrack.current?.stop()
     screenTrack.current = null
-    const cam = media.streamRef.current.getVideoTracks()[0]
-    replaceVideo(cam || null)
+    publish('screen', null)
     setScreen(false); send({ type: 'state', screen: false })
-    applyBitrate()
   }
   const toggleScreen = async () => {
     if (screen) return stopScreen()
@@ -532,9 +413,8 @@ export default function Room() {
       track.contentHint = 'detail' // favour sharp text over smooth motion
       screenTrack.current = track
       track.onended = stopScreen
-      replaceVideo(track)
+      publish('screen', track)
       setScreen(true); send({ type: 'state', screen: true })
-      applyBitrate()
     } catch {}
   }
 
@@ -570,7 +450,7 @@ export default function Room() {
   // ---------- participants & layout ----------
   const screenStream = useMemo(() => (screen && screenTrack.current ? new MediaStream([screenTrack.current]) : null), [screen])
   const me = { rear: media.facing === 'environment', id: user.id, name: user.name, audio: media.audio, video: media.video, screen, hand, stream: screen ? screenStream : media.stream }
-  const others = Object.values(peers)
+  const others = Object.values(peers).map((p) => ({ conn: 'connecting', ...rtc[p.id], ...p }))
   const everyone = [me, ...others]
 
   const tilesRef = useRef([]); tilesRef.current = everyone.map((p) => ({ key: p.id, name: p.name, stream: p.stream, hasVideo: !!p.video || !!p.screen }))
@@ -581,7 +461,6 @@ export default function Room() {
     if (!rec.supported) return toast('Recording isn’t supported in this browser')
     if (await rec.start()) toast('Recording started. It saves to this device when you stop.')
   }
-  useEffect(() => { applyBitrate() }, [others.length, applyBitrate])
 
   const speaking = useSpeaking(useMemo(
     () => [{ id: user.id, stream: media.stream }, ...others.map((p) => ({ id: p.id, stream: p.stream }))],

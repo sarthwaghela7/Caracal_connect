@@ -2,7 +2,7 @@
 
 - Accounts: one account per email (email + password), bearer tokens.
 - Chats: direct + group conversations, text / image / file messages, pins, search, unread counts.
-- Realtime: /ws/_user pushes chat events; /ws/{room} is WebRTC meeting signaling.
+- Realtime: /ws/_user pushes chat events; /ws/{room} is meeting presence/lobby/chat; audio/video go through LiveKit (SFU).
 - Files live in Supabase Storage (or ./uploads locally) and are served only to conversation members.
 """
 import asyncio
@@ -26,6 +26,7 @@ import psycopg
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
+import livekit_token
 import storage
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -1010,53 +1011,6 @@ def get_file(file_id: str, token: str = Query(default=""), download: int = 0):
                              "X-Content-Type-Options": "nosniff"})
 
 
-# ---------- ICE (STUN/TURN) ----------
-_ice_cache: dict = {"at": 0.0, "servers": []}
-
-
-def _managed_turn() -> list:
-    """Short-lived TURN credentials from Cloudflare (CF_TURN_KEY_ID + CF_TURN_API_TOKEN)
-    or Metered (METERED_DOMAIN + METERED_API_KEY). Cached for an hour."""
-    import json as _json
-    import urllib.request
-    if time.time() - _ice_cache["at"] < 3600 and _ice_cache["servers"]:
-        return _ice_cache["servers"]
-    servers: list = []
-    try:
-        kid, tok = os.environ.get("CF_TURN_KEY_ID"), os.environ.get("CF_TURN_API_TOKEN")
-        dom, key = os.environ.get("METERED_DOMAIN"), os.environ.get("METERED_API_KEY")
-        if kid and tok:
-            req = urllib.request.Request(
-                f"https://rtc.live.cloudflare.com/v1/turn/keys/{kid}/credentials/generate-ice-servers",
-                data=_json.dumps({"ttl": 86400}).encode(), method="POST",
-                headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=5) as r:
-                data = _json.load(r)
-            servers = data.get("iceServers", [])
-        elif dom and key:
-            with urllib.request.urlopen(f"https://{dom}/api/v1/turn/credentials?apiKey={key}", timeout=5) as r:
-                servers = _json.load(r)
-    except Exception:
-        servers = []
-    if servers:
-        _ice_cache.update(at=time.time(), servers=servers)
-    return servers
-
-
-@app.get("/api/ice")
-def ice_config(user: dict = Depends(current_user)):
-    servers = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
-    turn = os.environ.get("TURN_URLS")
-    if turn:
-        servers.append({
-            "urls": [u.strip() for u in turn.split(",") if u.strip()],
-            "username": os.environ.get("TURN_USERNAME", ""),
-            "credential": os.environ.get("TURN_CREDENTIAL", ""),
-        })
-    servers += _managed_turn()
-    return {"iceServers": servers}
-
-
 # ---------- rooms ----------
 class RoomIn(BaseModel):
     title: str = ""
@@ -1156,6 +1110,21 @@ def my_rooms(user: dict = Depends(current_user)):
             guest.append({**d, "guest": True, "created_at": joined or d["created_at"]})
         out = guest + out
     return out
+
+
+# ---------- meeting media token (LiveKit SFU) ----------
+@app.post("/api/rooms/{code}/livekit-token")
+def livekit_token_for(code: str, user: dict = Depends(current_user)):
+    """Short-lived LiveKit token, only for someone already admitted to the meeting (past the lobby)."""
+    try:
+        cfg = livekit_token.settings()
+    except livekit_token.LiveKitNotConfigured as e:
+        raise HTTPException(503, str(e))
+    st = hub.rooms.get(code)
+    if not st or user["id"] not in st.peers:
+        raise HTTPException(403, "Join the meeting first")
+    tok = livekit_token.make_token(cfg["LIVEKIT_API_KEY"], cfg["LIVEKIT_API_SECRET"], code, user["id"], user["name"])
+    return {"url": cfg["LIVEKIT_URL"], "token": tok}
 
 
 # ---------- signaling ----------
@@ -1277,10 +1246,7 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
                 continue
             if st.peers.get(uid) is not state:
                 continue  # still in the lobby (or kicked): ignore everything
-            if kind in ("offer", "answer", "ice", "retry"):
-                if msg.get("to") in st.peers:
-                    await hub.send(st, msg["to"], {"type": kind, "from": uid, "data": msg.get("data")})
-            elif kind == "state":
+            if kind == "state":
                 for k in STATE_KEYS:
                     if k in msg:
                         state[k] = bool(msg[k])

@@ -18,13 +18,9 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_KEY  # Supabase > Settings > API keys > secret / service_role
         sync: false
-      - key: TURN_URLS           # optional, recommended for restrictive networks
+      - key: LIVEKIT_URL         # wss://<project>.livekit.cloud (LiveKit Cloud > Settings > Keys)
         sync: false
-      - key: TURN_USERNAME
+      - key: LIVEKIT_API_KEY
         sync: false
-      - key: TURN_CREDENTIAL
-        sync: false
-      - key: CF_TURN_KEY_ID      # Cloudflare Realtime TURN key id (free tier) - needed for calls across mobile/NAT networks
-        sync: false
-      - key: CF_TURN_API_TOKEN
+      - key: LIVEKIT_API_SECRET
         sync: false
