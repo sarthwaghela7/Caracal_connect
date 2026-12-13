@@ -93,6 +93,7 @@
 .cl-side-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .cl-side-head small { font-size: .75rem; font-weight: 500; color: var(--accent); }
 .cl-side-head h3 { font-size: 1.125rem; font-weight: 400; }
+.cl-side-head [data-tip]:hover::after { bottom: auto; top: 50%; left: auto; right: calc(100% + 8px); transform: translateY(-50%); white-space: nowrap; }
 .cl-agenda { display: grid; gap: 6px; }
 .cl-agenda .mrow { background: var(--fill-1); }
 .cl-agenda .mrow:hover { background: var(--surface-2); }
