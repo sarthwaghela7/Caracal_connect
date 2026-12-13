@@ -117,6 +117,11 @@ SCHEMA = [
         starts_at DOUBLE PRECISION,
         duration INTEGER NOT NULL DEFAULT 30,
         notes TEXT NOT NULL DEFAULT '')""",
+    """CREATE TABLE IF NOT EXISTS attendance (
+        room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        joined_at DOUBLE PRECISION NOT NULL,
+        PRIMARY KEY (room_code, user_id))""",
     """CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL DEFAULT 'dm',   -- dm | group
@@ -169,7 +174,7 @@ SCHEMA = [
         created_at DOUBLE PRECISION NOT NULL,
         PRIMARY KEY (message_id, user_id))""",
 ]
-TABLES = ["reactions", "stars", "users", "tokens", "rooms", "conversations", "conv_members", "files", "messages", "reads"]
+TABLES = ["reactions", "stars", "users", "tokens", "rooms", "attendance", "conversations", "conv_members", "files", "messages", "reads"]
 
 
 def init_db() -> None:
@@ -271,6 +276,32 @@ def register(body: RegisterIn):
     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
 
 
+class GuestIn(BaseModel):
+    name: str
+
+
+GUEST_DOMAIN = "@guest.local"
+
+
+def no_guests(user: dict) -> None:
+    if str(user.get("email", "")).endswith(GUEST_DOMAIN):
+        raise HTTPException(403, "Guests can only join meetings. Create an account to use this.")
+
+
+# Guest login disabled for now. Uncomment to re-enable (frontend button is in pages/Auth.jsx).
+# @app.post("/api/auth/guest")
+# def guest_login(body: GuestIn):
+#     """Temporary account so someone with a meeting link can join without signing up."""
+#     name = body.name.strip()[:60]
+#     if not name:
+#         raise HTTPException(400, "Enter your name")
+#     uid = secrets.token_hex(8)
+#     email = f"guest-{uid}{GUEST_DOMAIN}"
+#     with db() as c:
+#         c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(secrets.token_urlsafe(24)), time.time()))
+#     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
+
+
 @app.post("/api/auth/login")
 def login(body: LoginIn):
     email = norm_email(body.email)
@@ -296,6 +327,7 @@ def me(user: dict = Depends(current_user)):
 # ---------- people ----------
 @app.get("/api/users/search")
 def search_users(q: str = "", user: dict = Depends(current_user)):
+    no_guests(user)
     q = q.strip().lower()
     if not q:
         return []
@@ -303,7 +335,7 @@ def search_users(q: str = "", user: dict = Depends(current_user)):
     with db() as c:
         rows = c.execute(
             """SELECT id, name, email FROM users
-               WHERE id != ? AND (lower(name) LIKE ? OR email LIKE ?)
+               WHERE id != ? AND email NOT LIKE '%@guest.local' AND (lower(name) LIKE ? OR email LIKE ?)
                ORDER BY (email = ?) DESC, (lower(name) LIKE ?) DESC, name LIMIT 20""",
             (user["id"], like, like, q, q + "%"),
         ).fetchall()
@@ -493,6 +525,7 @@ class NewConv(BaseModel):
 
 @app.post("/api/conversations")
 async def open_conversation(body: NewConv, user: dict = Depends(current_user)):
+    no_guests(user)
     uid = user["id"]
     if body.user_id == uid:
         raise HTTPException(400, "You can't start a chat with yourself")
@@ -545,6 +578,7 @@ def join_names(n: List[str]) -> str:
 
 @app.post("/api/groups")
 async def create_group(body: GroupIn, user: dict = Depends(current_user)):
+    no_guests(user)
     title = body.title.strip()[:80]
     if not title:
         raise HTTPException(400, "Give the group a name")
@@ -877,6 +911,38 @@ def get_file(file_id: str, token: str = Query(default=""), download: int = 0):
 
 
 # ---------- ICE (STUN/TURN) ----------
+_ice_cache: dict = {"at": 0.0, "servers": []}
+
+
+def _managed_turn() -> list:
+    """Short-lived TURN credentials from Cloudflare (CF_TURN_KEY_ID + CF_TURN_API_TOKEN)
+    or Metered (METERED_DOMAIN + METERED_API_KEY). Cached for an hour."""
+    import json as _json
+    import urllib.request
+    if time.time() - _ice_cache["at"] < 3600 and _ice_cache["servers"]:
+        return _ice_cache["servers"]
+    servers: list = []
+    try:
+        kid, tok = os.environ.get("CF_TURN_KEY_ID"), os.environ.get("CF_TURN_API_TOKEN")
+        dom, key = os.environ.get("METERED_DOMAIN"), os.environ.get("METERED_API_KEY")
+        if kid and tok:
+            req = urllib.request.Request(
+                f"https://rtc.live.cloudflare.com/v1/turn/keys/{kid}/credentials/generate-ice-servers",
+                data=_json.dumps({"ttl": 86400}).encode(), method="POST",
+                headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                data = _json.load(r)
+            servers = data.get("iceServers", [])
+        elif dom and key:
+            with urllib.request.urlopen(f"https://{dom}/api/v1/turn/credentials?apiKey={key}", timeout=5) as r:
+                servers = _json.load(r)
+    except Exception:
+        servers = []
+    if servers:
+        _ice_cache.update(at=time.time(), servers=servers)
+    return servers
+
+
 @app.get("/api/ice")
 def ice_config(user: dict = Depends(current_user)):
     servers = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
@@ -887,6 +953,7 @@ def ice_config(user: dict = Depends(current_user)):
             "username": os.environ.get("TURN_USERNAME", ""),
             "credential": os.environ.get("TURN_CREDENTIAL", ""),
         })
+    servers += _managed_turn()
     return {"iceServers": servers}
 
 
@@ -919,6 +986,7 @@ def new_code() -> str:
 
 @app.post("/api/rooms")
 def create_room(body: RoomIn, user: dict = Depends(current_user)):
+    no_guests(user)
     code = new_code()
     title = body.title.strip()[:100] or f"{user['name']}'s meeting"
     with db() as c:
@@ -973,12 +1041,27 @@ def my_rooms(user: dict = Depends(current_user)):
             f"SELECT {ROOM_COLS} FROM rooms WHERE host_id=? ORDER BY COALESCE(starts_at, created_at) DESC LIMIT 500",
             (user["id"],),
         ).fetchall()
-    return [room_out(r) for r in rows]
+        out = [room_out(r) for r in rows]
+        # meetings I attended as a guest (live or already ended), most recent first
+        att = c.execute(
+            "SELECT r.code, r.title, r.host_id, r.created_at, r.starts_at, r.duration, r.notes, a.joined_at "
+            "FROM attendance a JOIN rooms r ON r.code=a.room_code "
+            "WHERE a.user_id=? AND r.host_id!=? ORDER BY a.joined_at DESC LIMIT 200",
+            (user["id"], user["id"]),
+        ).fetchall()
+        guest = []
+        for r in att:
+            d = room_out(r)
+            joined = d.pop("joined_at", None)
+            guest.append({**d, "guest": True, "created_at": joined or d["created_at"]})
+        out = guest + out
+    return out
 
 
 # ---------- signaling ----------
 class RoomState:
-    def __init__(self, host_id: str) -> None:
+    def __init__(self, host_id: str, code: str = "") -> None:
+        self.code = code
         self.host_id = host_id
         self.peers: Dict[str, dict] = {}   # in the meeting
         self.lobby: Dict[str, dict] = {}   # waiting to be admitted
@@ -1017,6 +1100,13 @@ class Hub:
 
     async def admit(self, st: RoomState, uid: str, state: dict) -> None:
         st.admitted.add(uid)
+        if uid != st.host_id:  # remember who attended, so it shows on their dashboard even after the meeting ends
+            try:
+                with db() as c:
+                    c.execute("""INSERT INTO attendance VALUES (?,?,?) ON CONFLICT(room_code,user_id)
+                                 DO UPDATE SET joined_at=excluded.joined_at""", (st.code, uid, time.time()))
+            except Exception:
+                pass
         welcome = {
             "type": "welcome",
             "you": public(uid, state),
@@ -1062,7 +1152,7 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
     uid = user["id"]
     st = hub.rooms.get(room)
     if st is None:
-        st = hub.rooms[room] = RoomState(row["host_id"])
+        st = hub.rooms[room] = RoomState(row["host_id"], room)
     is_host = uid == st.host_id
 
     # Same identity connecting again (another tab / reconnect): replace the old session.
@@ -1087,7 +1177,7 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
                 continue
             if st.peers.get(uid) is not state:
                 continue  # still in the lobby (or kicked): ignore everything
-            if kind in ("offer", "answer", "ice"):
+            if kind in ("offer", "answer", "ice", "retry"):
                 if msg.get("to") in st.peers:
                     await hub.send(st, msg["to"], {"type": kind, "from": uid, "data": msg.get("data")})
             elif kind == "state":
@@ -1095,6 +1185,8 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
                     if k in msg:
                         state[k] = bool(msg[k])
                 await hub.broadcast(st, {"type": "peer-state", "peer": public(uid, state)}, exclude=uid)
+            elif kind == "bye":
+                break
             elif kind == "chat":
                 text = str(msg.get("text", ""))[:2000].strip()
                 if text:
@@ -1124,6 +1216,14 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
                 elif kind == "remove" and target in st.peers and target != uid:
                     st.admitted.discard(target)
                     await hub.kick(st, target, "removed", 4403)
+                elif kind == "end-all":
+                    for t in [t for t in st.peers if t != uid]:
+                        st.admitted.discard(t)
+                        await hub.kick(st, t, "ended", 4410)
+                    for t in list(st.lobby):
+                        p = st.lobby.pop(t)
+                        await hub.raw(p["ws"], {"type": "ended"})
+                    await hub.push_lobby(st)
                 elif kind == "mute" and target in st.peers:
                     await hub.send(st, target, {"type": "force-mute"})
                 elif kind == "mute-all":

@@ -32,17 +32,18 @@ export function MeetingRow({ m, onEdit, onRemove, compact }) {
           <b className="ellipsis">{m.title}</b>
           {live && <span className="status live">Live</span>}
           {soon && <span className="status soon">Starting soon</span>}
+          {m.guest && <span className="status next">{live ? 'You left' : 'Attended'}</span>}
         </div>
         <div className="mrow-sub ellipsis">
-          {scheduled ? `${fmtTime(roomStart(m))} – ${fmtTime(roomEnd(m))}` : 'Any time'}
+          {scheduled ? `${fmtTime(roomStart(m))} – ${fmtTime(roomEnd(m))}` : m.created_at ? `Started ${fmtTime(roomStart(m))}` : 'Any time'}
           {live ? ` · ${m.participants} in call` : ''} · {m.code}
         </div>
       </div>
       <div className="mrow-actions">
         <button className="icon-btn" data-tip={copied ? 'Copied' : 'Copy link'} aria-label="Copy link" onClick={copy}>{copied ? <Check size={20} /> : <Copy size={20} />}</button>
-        {onEdit && scheduled && <button className="icon-btn" data-tip="Edit" aria-label="Edit" onClick={() => onEdit(m)}><Pencil size={20} /></button>}
-        {onRemove && <button className="icon-btn" data-tip="Remove" aria-label="Remove" onClick={() => onRemove(m.code)}><X size={20} /></button>}
-        <button className={`btn small ${live || soon ? 'primary' : ''}`} onClick={() => nav(`/room/${m.code}`)}>Join</button>
+        {onEdit && scheduled && !m.guest && <button className="icon-btn" data-tip="Edit" aria-label="Edit" onClick={() => onEdit(m)}><Pencil size={20} /></button>}
+        {onRemove && !m.guest && <button className="icon-btn" data-tip="Remove" aria-label="Remove" onClick={() => onRemove(m.code)}><X size={20} /></button>}
+        <button className={`btn small ${live || soon ? 'primary' : ''}`} onClick={() => nav(`/room/${m.code}`)}>{m.guest ? 'Join again' : 'Join'}</button>
       </div>
     </div>
   )
@@ -136,7 +137,9 @@ export default function Meet() {
   }
   const copy = async (c) => { await navigator.clipboard.writeText(linkFor(c)); setCopied(c); setTimeout(() => setCopied(false), 1500) }
 
-  const events = onDay(rooms, day)
+  // today also lists instant rooms started today and meetings attended as a guest
+  const forDay = (d) => sameDay(d, today) ? rooms.filter((r) => sameDay(roomStart(r), d)).sort((a, b) => roomStart(a) - roomStart(b)) : onDay(rooms, d)
+  const events = forDay(day)
   const isToday = sameDay(day, today)
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i))
   const live = rooms.find((r) => r.participants > 0)
@@ -173,7 +176,7 @@ export default function Meet() {
                 <span className="muted small">{live ? `${live.participants} in call` : `${sameDay(roomStart(focus), today) ? 'Today' : roomStart(focus).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${fmtTime(roomStart(focus))}`}</span>
               </div>
               <button className="icon-btn" aria-label="Copy link" data-tip={copied === focus.code ? 'Copied' : 'Copy link'} onClick={() => copy(focus.code)}>{copied === focus.code ? <Check size={20} /> : <Copy size={20} />}</button>
-              <button className="btn primary small" onClick={() => nav(`/room/${focus.code}`)}>Join</button>
+              <button className="btn primary small" onClick={() => nav(`/room/${focus.code}`)}>{focus.guest ? 'Join again' : 'Join'}</button>
             </div>
           )}
         </section>
@@ -188,7 +191,7 @@ export default function Meet() {
         </header>
         <div className="mh-days" role="tablist" aria-label="Pick a day">
           {week.map((d) => {
-            const n = onDay(rooms, d).length
+            const n = forDay(d).length
             return (
               <button key={d} role="tab" aria-selected={sameDay(d, day)} className={`mh-day ${sameDay(d, day) ? 'on' : ''}`} onClick={() => setDay(d)}>
                 {sameDay(d, today) ? 'Today' : d.toLocaleDateString([], { weekday: 'short', day: 'numeric' })}

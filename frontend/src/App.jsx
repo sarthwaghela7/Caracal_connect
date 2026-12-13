@@ -12,10 +12,25 @@ import { ChatProvider } from './meet/chat.jsx'
 const AuthCtx = createContext(null)
 export const useAuth = () => useContext(AuthCtx)
 
-function Protected({ children }) {
-  const { user } = useAuth()
+export const isGuest = (u) => !!u?.email?.endsWith('@guest.local')
+
+function Protected({ children, allowGuest = false }) {
+  const { user, signOut } = useAuth()
   const loc = useLocation()
-  return user ? children : <Navigate to="/login" state={{ from: loc.pathname }} replace />
+  if (!user) return <Navigate to="/login" state={{ from: loc.pathname }} replace />
+  if (isGuest(user) && !allowGuest) {
+    return (
+      <div className="center"><div className="card auth">
+        <h2>You’re signed in as a guest</h2>
+        <p className="muted">Guests can join meetings from a link. Create an account to use chats, groups and the calendar.</p>
+        <div className="row">
+          <button className="btn primary" onClick={async () => { await signOut(); location.assign('/signup') }}>Create account</button>
+          <button className="btn" onClick={signOut}>Sign out</button>
+        </div>
+      </div></div>
+    )
+  }
+  return children
 }
 
 export default function App() {
@@ -43,7 +58,7 @@ export default function App() {
           <Route path="/meet" element={<Meet />} />
           <Route path="/calendar" element={<Calendar />} />
         </Route>
-        <Route path="/room/:code" element={<Protected><Room /></Protected>} />
+        <Route path="/room/:code" element={<Protected allowGuest><Room /></Protected>} />
         <Route path="*" element={<Navigate to="/meet" replace />} />
       </Routes>
     </AuthCtx.Provider>

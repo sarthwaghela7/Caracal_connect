@@ -15,10 +15,13 @@ import { useGrid, useSize } from '../meet/layout.js'
 import { useSpeaking } from '../meet/useSpeaking.js'
 import { useMedia } from '../meet/useMedia.js'
 import { useLevel } from '../meet/useLevel.js'
+import { useRecorder } from '../meet/useRecorder.js'
 
-const FALLBACK_ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] }
+const FALLBACK_ICE = { iceServers: [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+] }
 const GAP = 8
-const TERMINAL = ['error', 'denied', 'removed', 'replaced', 'left']
+const TERMINAL = ['error', 'denied', 'removed', 'replaced', 'left', 'ended']
 const LAYOUTS = [
   { id: 'auto', label: 'Auto', hint: 'Grid, or focus on the presenter / pinned person', icon: Sparkles },
   { id: 'tiled', label: 'Tiled', hint: 'Everyone in an equal grid', icon: LayoutGrid },
@@ -44,6 +47,55 @@ const bitrateFor = (peerCount, presenting) =>
 const senderFor = (pc, kind) =>
   pc.getTransceivers().find((t) => t.receiver.track?.kind === kind && t.direction !== 'stopped')?.sender
 
+/** Self-view window: drag it anywhere on the stage, or minimize it to a small bubble. */
+function FloatSelf({ children, name, id }) {
+  const box = useRef(null)
+  const [pos, setPos] = useState(null) // null = default corner; else { x, y } inside the stage
+  const [min, setMin] = useState(false)
+  const drag = useRef(null)
+
+  const onDown = (e) => {
+    if (e.target.closest('button')) return
+    const el = box.current; const par = el.offsetParent
+    const r = el.getBoundingClientRect(); const pr = par.getBoundingClientRect()
+    drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, pr, w: r.width, h: r.height, moved: false }
+    el.setPointerCapture(e.pointerId)
+  }
+  const onMove = (e) => {
+    const d = drag.current; if (!d) return
+    d.moved = true
+    const x = Math.min(Math.max(0, e.clientX - d.pr.left - d.dx), d.pr.width - d.w)
+    const y = Math.min(Math.max(0, e.clientY - d.pr.top - d.dy), d.pr.height - d.h)
+    setPos({ x, y })
+  }
+  const onUp = () => { drag.current = null }
+  // keep it inside the stage if the window is resized
+  useEffect(() => {
+    const fix = () => {
+      const el = box.current; if (!el || !pos) return
+      const par = el.offsetParent; if (!par) return
+      setPos((p) => p && ({ x: Math.min(p.x, Math.max(0, par.clientWidth - el.offsetWidth)), y: Math.min(p.y, Math.max(0, par.clientHeight - el.offsetHeight)) }))
+    }
+    addEventListener('resize', fix); return () => removeEventListener('resize', fix)
+  }, [pos])
+
+  return (
+    <div ref={box} className={`float-self ${min ? 'min' : ''}`} style={pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : undefined}
+      onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+      {min ? (
+        <button className="float-bubble" onClick={() => setMin(false)} title="Show my video">
+          <Avatar id={id} name={name} size="lg" /><span className="msym">open_in_full</span>
+        </button>
+      ) : (
+        <>
+          {children}
+          <button className="float-min" onClick={() => setMin(true)} title="Minimize my video"><span className="msym">remove</span></button>
+        </>
+      )}
+    </div>
+  )
+}
+
 function RemoteAudio({ stream, sinkId }) {
   const ref = useRef(null)
   useEffect(() => {
@@ -63,10 +115,10 @@ function RemoteAudio({ stream, sinkId }) {
   return <audio ref={ref} autoPlay playsInline />
 }
 
-function Preview({ stream }) {
+function Preview({ stream, mirror = true }) {
   const ref = useRef(null)
   useEffect(() => { if (ref.current) ref.current.srcObject = stream || null }, [stream])
-  return <video ref={ref} autoPlay playsInline muted className="mirror" />
+  return <video ref={ref} autoPlay playsInline muted className={mirror ? 'mirror' : ''} />
 }
 
 /** Mic button with a live input-level ring (isolated so the meter doesn't re-render the room). */
@@ -126,6 +178,8 @@ export default function Room() {
   const [toasts, setToasts] = useState([])
   const [readyCard, setReadyCard] = useState(true)
   const [lastSpeaker, setLastSpeaker] = useState(null)
+  const [chatPops, setChatPops] = useState([])
+  const [floatPref, setFloatPref] = useState(() => localStorage.getItem('floatSelf') !== '0')
 
   // ---------- refs ----------
   const ws = useRef(null)
@@ -139,6 +193,12 @@ export default function Room() {
   const peersRef = useRef(peers); peersRef.current = peers
   const panelRef = useRef(panel); panelRef.current = panel
   const actions = useRef({})
+  const [diag, setDiag] = useState([])
+  const log = useCallback((line) => {
+    const t = new Date().toLocaleTimeString([], { hour12: false })
+    console.log('[rtc]', line)
+    setDiag((d) => [...d.slice(-80), `${t} ${line}`])
+  }, [])
 
   const media = useMedia((kind, track) => {
     if (kind === 'video' && screenTrack.current) return // keep presenting; camera swap applies after
@@ -170,8 +230,8 @@ export default function Room() {
     const count = Object.keys(pcs.current).length
     const cap = bitrateFor(count, !!screenTrack.current)
     for (const { pc } of Object.values(pcs.current)) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video')
-      if (!sender) continue
+      const sender = senderFor(pc, 'video')
+      if (!sender?.track) continue
       const params = sender.getParameters()
       if (!params.encodings?.length) params.encodings = [{}]
       if (params.encodings[0].maxBitrate === cap) continue
@@ -190,8 +250,20 @@ export default function Room() {
   const makePc = useCallback((id, offerer = true) => {
     closePc(id)
     const pc = new RTCPeerConnection(iceConfig.current)
+    const tag = `${(peersRef.current[id]?.name || id).split(' ')[0]}`
+    const srv = iceConfig.current.iceServers || []
+    log(`[${tag}] new connection as ${offerer ? 'offerer' : 'answerer'}; ICE servers: ${srv.length}, TURN: ${srv.filter((x) => [].concat(x.urls).some((u) => /^turns?:/.test(u))).length}`)
+    pc.oniceconnectionstatechange = () => log(`[${tag}] ice: ${pc.iceConnectionState}`)
+    pc.onicegatheringstatechange = () => log(`[${tag}] gathering: ${pc.iceGatheringState}`)
+    pc.onsignalingstatechange = () => log(`[${tag}] signaling: ${pc.signalingState}`)
+    pc.onicecandidateerror = (e) => log(`[${tag}] ICE server error ${e.errorCode} ${e.errorText || ''} ${e.url || ''}`)
     // the side with the lower id drives ICE restarts, so both sides never restart at once
-    const entry = { pc, initiator: user.id < id }
+    const entry = { pc, initiator: user.id < id, offerer, pending: [] }
+    // never leave a call half-connected: if it hasn't come up in 8 s, the original offerer rebuilds it
+    entry.rebuildTimer = setTimeout(() => {
+      if (pcs.current[id] !== entry || pc.connectionState === 'connected') return
+      if (offerer) { makePc(id, true); offerTo(id).catch(() => {}) } else send({ type: 'retry', to: id })
+    }, 8000)
     pcs.current[id] = entry
     const stream = media.streamRef.current
     stream.getTracks().forEach((t) => {
@@ -203,7 +275,11 @@ export default function Room() {
     if (offerer) ['audio', 'video'].forEach((kind) => {
       if (!pc.getTransceivers().some((t) => t.receiver.track?.kind === kind)) pc.addTransceiver(kind, { direction: 'sendrecv', streams: [stream] })
     })
-    pc.onicecandidate = (e) => e.candidate && send({ type: 'ice', to: id, data: e.candidate })
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return log(`[${tag}] finished gathering my candidates`)
+      log(`[${tag}] my candidate: ${/ typ (\w+)/.exec(e.candidate.candidate)?.[1] || '?'}`)
+      send({ type: 'ice', to: id, data: e.candidate })
+    }
     pc.ontrack = (e) => {
       // some browsers omit the stream; keep one MediaStream per peer and add tracks to it
       let st = e.streams[0]
@@ -218,6 +294,7 @@ export default function Room() {
     pc.onconnectionstatechange = () => {
       if (pcs.current[id] !== entry) return
       const s = pc.connectionState
+      log(`[${tag}] connection: ${s}`)
       if (s === 'connected') {
         clearTimers(entry)
         patchPeer(id, { conn: 'connected' })
@@ -281,6 +358,7 @@ export default function Room() {
       case 'denied': setPhase('denied'); break
       case 'removed': setPhase('removed'); break
       case 'replaced': setPhase('replaced'); break
+      case 'ended': phaseRef.current = 'ended'; setPhase('ended'); break
       case 'welcome': {
         // fresh session (first join or reconnect): rebuild every connection
         Object.keys(pcs.current).forEach(closePc)
@@ -290,7 +368,7 @@ export default function Room() {
         setJoinedAt((t) => t || Date.now())
         const s = media.streamRef.current
         send({ type: 'state', audio: !!s.getAudioTracks()[0]?.enabled, video: !!s.getVideoTracks()[0]?.enabled, screen: !!screenTrack.current, hand: actions.current.hand })
-        for (const p of m.peers) { makePc(p.id); await offerTo(p.id) } // newcomer offers to everyone here
+        for (const p of m.peers) { makePc(p.id, true); await offerTo(p.id) } // newcomer offers to everyone here
         break
       }
       case 'lobby': setLobby(m.list); break
@@ -311,24 +389,47 @@ export default function Room() {
         break
       }
       case 'offer': {
+        log('got offer')
         let e = pcs.current[m.from]
         if (!m.restart || !e) e = makePc(m.from, false)
         await e.pc.setRemoteDescription(m.data)
         // let us send on every offered kind, so a mic/camera added later reaches them
         e.pc.getTransceivers().forEach((t) => { if (t.direction === 'recvonly') t.direction = 'sendrecv' })
+        for (const c of e.pending.splice(0)) { try { await e.pc.addIceCandidate(c) } catch {} }
         await e.pc.setLocalDescription(await e.pc.createAnswer())
         send({ type: 'answer', to: m.from, data: e.pc.localDescription })
         break
       }
       case 'answer': {
+        log('got answer')
         const e = pcs.current[m.from]
-        if (e?.pc.signalingState === 'have-local-offer') await e.pc.setRemoteDescription(m.data)
+        if (e?.pc.signalingState === 'have-local-offer') {
+          await e.pc.setRemoteDescription(m.data)
+          for (const c of e.pending.splice(0)) { try { await e.pc.addIceCandidate(c) } catch {} }
+        }
         break
       }
-      case 'ice': try { await pcs.current[m.from]?.pc.addIceCandidate(m.data) } catch {} break
+      case 'retry': {
+        if (pcs.current[m.from]?.pc.connectionState !== 'connected') { makePc(m.from, true); await offerTo(m.from) }
+        break
+      }
+      case 'ice': {
+        const e = pcs.current[m.from]
+        if (!e) break
+        log(`their candidate: ${/ typ (\w+)/.exec(m.data?.candidate || '')?.[1] || '?'}`)
+        if (!e.pc.remoteDescription) { e.pending.push(m.data); break } // candidate beat the offer/answer
+        try { await e.pc.addIceCandidate(m.data) } catch {}
+        break
+      }
       case 'chat':
         setMessages((s) => [...s, m])
         if (panelRef.current !== 'chat') setUnread((n) => n + 1)
+        if (m.from !== user.id && panelRef.current !== 'chat') {
+          const id = Math.random()
+          setChatPops((l) => [...l.slice(-2), { id, name: m.name, text: m.text }])
+          setTimeout(() => setChatPops((l) => l.filter((x) => x.id !== id)), 12000)
+          if (document.hidden) { document.title = `💬 ${m.name}: ${m.text.slice(0, 40)}`; if (window.Notification?.permission === 'granted') new Notification(m.name, { body: m.text }) }
+        }
         break
     }
   }
@@ -387,17 +488,29 @@ export default function Room() {
   }, [phase, code])
 
   const join = () => { setPhase('connecting'); connect() }
-  const leave = () => { phaseRef.current = 'left'; nav('/') }
+  const leave = () => {
+    rec.stop()
+    phaseRef.current = 'left'
+    send({ type: 'bye' })
+    ws.current?.close()
+    nav('/')
+  }
+  const endForAll = () => {
+    if (!confirm('End this meeting for everyone?')) return
+    send({ type: 'end-all' })
+    leave()
+  }
 
   // ---------- my controls ----------
   const setMic = (on) => {
     if (!media.toggle('audio', on)) return toast('No microphone available')
     send({ type: 'state', audio: on })
   }
-  const setCam = (on) => {
-    if (!media.toggle('video', on)) return toast('No camera available')
+  const setCam = async (on) => {
+    if (!(await media.toggle('video', on))) return toast('No camera available')
     send({ type: 'state', video: on })
   }
+  const flipCam = async () => { await media.flip(); send({ type: 'state', video: true }) }
   actions.current.forceMute = () => { if (media.streamRef.current.getAudioTracks()[0]?.enabled) { setMic(false); toast('The host muted you') } }
   actions.current.hand = hand
   const toggleHand = () => { setHand(!hand); send({ type: 'state', hand: !hand }) }
@@ -408,13 +521,12 @@ export default function Room() {
     screenTrack.current?.stop()
     screenTrack.current = null
     const cam = media.streamRef.current.getVideoTracks()[0]
-    if (cam) replaceVideo(cam)
+    replaceVideo(cam || null)
     setScreen(false); send({ type: 'state', screen: false })
     applyBitrate()
   }
   const toggleScreen = async () => {
     if (screen) return stopScreen()
-    if (!media.streamRef.current.getVideoTracks().length) return toast('Allow camera access to present your screen')
     try {
       const track = (await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } } })).getVideoTracks()[0]
       track.contentHint = 'detail' // favour sharp text over smooth motion
@@ -430,7 +542,8 @@ export default function Room() {
     await navigator.clipboard.writeText(`${location.origin}/room/${code}`)
     setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
-  const openPanel = (p) => { setPanel((cur) => (cur === p ? null : p)); if (p === 'chat') setUnread(0) }
+  useEffect(() => { const f = () => { if (!document.hidden) document.title = room?.title ? `${room.title} · Caracal Connect` : 'Caracal Connect' }; document.addEventListener('visibilitychange', f); return () => document.removeEventListener('visibilitychange', f) }, [room])
+  const openPanel = (p) => { setPanel((cur) => (cur === p ? null : p)); if (p === 'chat') { setUnread(0); setChatPops([]) } }
   const sendChat = (e) => { e.preventDefault(); if (draft.trim()) { send({ type: 'chat', text: draft }); setDraft('') } }
   const togglePin = (id) => setPinned(pinned === id ? null : id)
   const pickLayout = (l) => { setLayout(l); localStorage.setItem('layout', l); setMenu(null) }
@@ -456,10 +569,18 @@ export default function Room() {
 
   // ---------- participants & layout ----------
   const screenStream = useMemo(() => (screen && screenTrack.current ? new MediaStream([screenTrack.current]) : null), [screen])
-  const me = { id: user.id, name: user.name, audio: media.audio, video: media.video, screen, hand, stream: screen ? screenStream : media.stream }
+  const me = { rear: media.facing === 'environment', id: user.id, name: user.name, audio: media.audio, video: media.video, screen, hand, stream: screen ? screenStream : media.stream }
   const others = Object.values(peers)
   const everyone = [me, ...others]
 
+  const tilesRef = useRef([]); tilesRef.current = everyone.map((p) => ({ key: p.id, name: p.name, stream: p.stream, hasVideo: !!p.video || !!p.screen }))
+  const rec = useRecorder(() => tilesRef.current)
+  const toggleRec = async () => {
+    setMenu(null)
+    if (rec.recording) return rec.stop()
+    if (!rec.supported) return toast('Recording isn’t supported in this browser')
+    if (await rec.start()) toast('Recording started. It saves to this device when you stop.')
+  }
   useEffect(() => { applyBitrate() }, [others.length, applyBitrate])
 
   const speaking = useSpeaking(useMemo(
@@ -473,23 +594,28 @@ export default function Room() {
 
   const pin = everyone.find((p) => p.id === pinned) ? pinned : null
   const presenter = others.find((p) => p.screen) || (screen ? me : null)
+  // with someone else in the call, my own video floats (draggable / minimizable) instead of taking a grid slot
+  const selfFloat = floatPref && others.length > 0 && !screen && pin !== user.id
+  const layoutPeople = selfFloat ? others : everyone
   const mainId = pin || presenter?.id || (peers[lastSpeaker] ? lastSpeaker : others[0]?.id) || user.id
 
   let mode = layout
   if (layout === 'auto') mode = pin || presenter ? 'sidebar' : others.length === 1 ? 'pip' : 'tiled'
   if ((mode === 'tiled' || mode === 'pip') && pin) mode = 'sidebar'
   if (everyone.length === 1) mode = 'tiled'
+  if (selfFloat && mode === 'pip' && others.length > 1) mode = 'tiled'
 
   const [stageRef, stageSize] = useSize()
-  const grid = useGrid(stageSize, everyone.length, GAP)
-  const ordered = [...everyone].sort((a, b) => (b.hand - a.hand) || (speaking.has(b.id) - speaking.has(a.id)))
-  const overflow = everyone.length - grid.visible
-  const gridTiles = overflow > 0 ? ordered.slice(0, grid.visible - 1) : everyone
+  const grid = useGrid(stageSize, layoutPeople.length, GAP)
+  const ordered = [...layoutPeople].sort((a, b) => (b.hand - a.hand) || (speaking.has(b.id) - speaking.has(a.id)))
+  const overflow = layoutPeople.length - grid.visible
+  const gridTiles = overflow > 0 ? ordered.slice(0, grid.visible - 1) : layoutPeople
 
   const removePeer = (p) => { if (confirm(`Remove ${p.name} from the meeting?`)) send({ type: 'remove', id: p.id }) }
   const tileProps = (p, extra = {}) => ({
     key: p.id, p, local: p.id === user.id, speaking: speaking.has(p.id), pinned: pin === p.id, isHost,
     quality: p.quality, conn: p.conn,
+    onFlip: p.id === user.id && media.canFlip && media.video && !screen ? flipCam : null,
     onPin: () => togglePin(p.id), onMute: () => send({ type: 'mute', id: p.id }), onRemove: () => removePeer(p),
     ...extra,
   })
@@ -506,6 +632,7 @@ export default function Room() {
       removed: ['You’ve been removed from the meeting', 'The host removed you from this meeting.'],
       replaced: ['You joined from another tab', 'This meeting is open in another tab or window.'],
       left: ['You left the meeting', ''],
+      ended: ['The meeting has ended', 'The host ended this meeting for everyone.'],
     }[phase]
     return (
       <div className="center"><div className="card auth">
@@ -528,13 +655,14 @@ export default function Room() {
         <header className="topbar"><Logo /></header>
         <div className="prejoin">
           <div className="prejoin-video">
-            {media.stream && media.video ? <Preview stream={media.stream} /> : (
+            {media.stream && media.video ? <Preview stream={media.stream} mirror={media.facing === 'user'} /> : (
               <div className="prejoin-off"><Avatar id={user.id} name={user.name} size="lg" /><span>{media.stream ? 'Camera is off' : 'Starting camera…'}</span></div>
             )}
+            {media.canFlip && media.video && <button className="tile-flip" onClick={media.flip} title="Switch camera"><span className="msym">flip_camera_android</span></button>}
             <div className="prejoin-name">{user.name}</div>
             <div className="prejoin-ctl">
               <MicButton stream={media.stream} on={media.audio} onClick={() => media.toggle('audio', !media.audio)} />
-              <button className={`cb ${media.video ? '' : 'off'}`} onClick={() => media.toggle('video', !media.video)} data-tip={media.video ? 'Turn off camera' : 'Turn on camera'}>
+              <button className={`cb ${media.video ? '' : 'off'}`} onClick={() => setCam(!media.video)} data-tip={media.video ? 'Turn off camera' : 'Turn on camera'}>
                 {media.video ? <Video size={20} /> : <VideoOff size={20} />}
               </button>
               <button className="cb" onClick={() => setModal('settings')} data-tip="Audio & video settings"><Cog size={20} /></button>
@@ -570,7 +698,7 @@ export default function Room() {
 
   // ---------- meeting ----------
   const mainP = everyone.find((p) => p.id === mainId) || me
-  const strip = everyone.filter((p) => p.id !== mainP.id)
+  const strip = layoutPeople.filter((p) => p.id !== mainP.id)
 
   return (
     <div className="room">
@@ -583,6 +711,7 @@ export default function Room() {
           {joinedAt && <span className="pill">{fmtDuration(now - joinedAt)}</span>}
         </div>
         <div className="row">
+          {rec.recording && <button className="pill rec" onClick={rec.stop} title="Stop recording"><i className="rec-dot" /> REC {fmtDuration(rec.secs * 1000)}</button>}
           {(reconnecting || !online) && <span className="pill warn"><WifiOff size={14} /> {online ? 'Reconnecting…' : 'You’re offline'}</span>}
           {!reconnecting && online && others.length > 0 && <span className="pill"><Quality q={myQuality} /> <span className="hide-sm">{myQuality === 'good' ? 'Connection good' : myQuality === 'fair' ? 'Connection unstable' : 'Connection poor'}</span></span>}
         </div>
@@ -603,7 +732,7 @@ export default function Room() {
               </div>
             </div>
           )}
-          {mode === 'pip' && (<><Tile {...tileProps(others[0], { className: 'fill' })} /><Tile {...tileProps(me, { className: 'pip-self' })} /></>)}
+          {mode === 'pip' && <Tile {...tileProps(others[0], { className: 'fill' })} />}
           {mode === 'spotlight' && <Tile {...tileProps(mainP, { className: 'fill' })} />}
           {mode === 'sidebar' && (
             <>
@@ -611,6 +740,8 @@ export default function Room() {
               <div className="filmstrip">{strip.map((p) => <Tile {...tileProps(p, { className: 'strip' })} />)}</div>
             </>
           )}
+
+          {selfFloat && <FloatSelf id={user.id} name={user.name}><Tile {...tileProps(me, { className: 'fill pip-self' })} /></FloatSelf>}
 
           {everyone.length === 1 && readyCard && (
             <div className="card ready-card">
@@ -752,6 +883,16 @@ export default function Room() {
         </div>
       </div>
 
+      {panel !== 'chat' && chatPops.length > 0 && (
+        <div className="chat-pops">
+              {chatPops.map((c) => (
+                <button key={c.id} className="chat-pop" onClick={() => openPanel('chat')}>
+                  <b>{c.name}</b><span>{c.text}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
       <footer className="bar">
         <div className="bar-info ellipsis">{new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}<span className="sep">|</span>{code}</div>
 
@@ -765,17 +906,20 @@ export default function Room() {
           )}
           <button className={`cb ${hand ? 'on' : ''}`} onClick={toggleHand} data-tip={hand ? 'Lower hand' : 'Raise hand'}><Hand size={20} /></button>
           <div className="pop-wrap">
-            <button className={`cb ${menu ? 'on' : ''}`} onClick={() => setMenu(menu ? null : 'more')} data-tip="More options"><MoreVertical size={20} /></button>
-            {menu && (
+            <button className={`cb ${menu === 'more' || menu === 'layout' ? 'on' : ''}`} onClick={() => setMenu(menu === 'more' || menu === 'layout' ? null : 'more')} data-tip="More options"><MoreVertical size={20} /></button>
+            {(menu === 'more' || menu === 'layout') && (
               <>
                 <div className="pop-bg" onClick={() => setMenu(null)} />
                 <div className="pop">
                   {menu === 'more' ? (
                     <>
                       <button className="pop-item" onClick={() => setMenu('layout')}><LayoutGrid size={18} /><div>Change layout<div className="muted small">{LAYOUTS.find((l) => l.id === layout)?.label}</div></div></button>
+                      <button className="pop-item" onClick={() => { const v = !floatPref; setFloatPref(v); localStorage.setItem('floatSelf', v ? '1' : '0'); setMenu(null) }}><span className="msym">picture_in_picture_alt</span><div>{floatPref ? 'Show my video in the grid' : 'Float my video'}<div className="muted small">{floatPref ? 'Instead of a movable window' : 'Movable, minimizable window'}</div></div></button>
+                      <button className="pop-item" onClick={toggleRec}><span className="msym" style={{ color: 'var(--danger)' }}>{rec.recording ? 'stop_circle' : 'fiber_manual_record'}</span><div>{rec.recording ? 'Stop recording' : 'Record meeting'}<div className="muted small">{rec.recording ? 'Saves the video to this device' : 'Saved to this device as a video file'}</div></div></button>
                       <button className="pop-item" onClick={toggleFullscreen}><Expand size={18} /><div>{document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</div></button>
                       <button className="pop-item" onClick={() => { copyLink(); setMenu(null); toast('Meeting link copied') }}><Copy size={18} /><div>Copy meeting link</div></button>
                       {pin && <button className="pop-item" onClick={() => { setPinned(null); setMenu(null) }}><PinOff size={18} /><div>Unpin {everyone.find((p) => p.id === pin)?.name}</div></button>}
+                      <button className="pop-item" onClick={() => { setModal('diag'); setMenu(null) }}><Sparkles size={18} /><div>Connection details<div className="muted small">Troubleshoot audio / video</div></div></button>
                       <button className="pop-item" onClick={() => { setModal('shortcuts'); setMenu(null) }}><Keyboard size={18} /><div>Keyboard shortcuts</div></button>
                       <button className="pop-item" onClick={() => { setModal('settings'); setMenu(null) }}><Cog size={18} /><div>Settings<div className="muted small">Microphone, speaker, camera</div></div></button>
                     </>
@@ -794,7 +938,18 @@ export default function Room() {
               </>
             )}
           </div>
-          <button className="cb leave" onClick={leave} data-tip="Leave call"><PhoneOff size={20} /></button>
+          <div className="pop-wrap">
+            <button className="cb leave" onClick={() => setMenu(menu === 'leave' ? null : 'leave')} data-tip="Leave call"><PhoneOff size={20} /></button>
+            {menu === 'leave' && (
+              <>
+                <div className="pop-bg" onClick={() => setMenu(null)} />
+                <div className="pop">
+                  <button className="pop-item" onClick={leave}><PhoneOff size={18} /><div>Leave call<div className="muted small">Others stay in the meeting</div></div></button>
+                  {isHost && <button className="pop-item" onClick={endForAll} style={{ color: 'var(--danger)' }}><X size={18} /><div>End meeting for everyone<div className="muted small">Removes all participants</div></div></button>}
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="bar-right">
@@ -809,6 +964,15 @@ export default function Room() {
       </footer>
 
       {modal === 'settings' && <Settings media={media} onClose={() => setModal(null)} />}
+      {modal === 'diag' && (
+        <div className="modal-bg" onClick={() => setModal(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>
+            <div className="row between"><h2>Connection details</h2><button className="icon-btn" onClick={() => setModal(null)}><X size={20} /></button></div>
+            <pre style={{ maxHeight: '55vh', overflow: 'auto', fontSize: 11, whiteSpace: 'pre-wrap', background: 'var(--surface-2)', padding: 10, borderRadius: 10 }}>{diag.join('\n') || 'No events yet.'}</pre>
+            <button className="btn" onClick={() => navigator.clipboard?.writeText(diag.join('\n'))}>Copy log</button>
+          </div>
+        </div>
+      )}
       {modal === 'shortcuts' && (
         <div className="modal-bg" onClick={() => setModal(null)}>
           <div className="card modal" onClick={(e) => e.stopPropagation()}>

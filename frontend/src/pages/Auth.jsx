@@ -21,6 +21,7 @@ export default function Auth({ mode = 'login' }) {
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [guest, setGuest] = useState(false) // guest login is switched off; see the commented button below
   const signup = mode === 'signup'
 
   if (user) return <Navigate to={loc.state?.from || '/meet'} replace />
@@ -28,34 +29,39 @@ export default function Auth({ mode = 'login' }) {
   const submit = async (e) => {
     e.preventDefault()
     setBusy(true); setError('')
-    try { signIn(await api(`/auth/${signup ? 'register' : 'login'}`, { method: 'POST', body: form })) }
+    try { signIn(await api(guest ? '/auth/guest' : `/auth/${signup ? 'register' : 'login'}`, { method: 'POST', body: guest ? { name: form.name } : form })) }
     catch (err) { setError(err.message) } finally { setBusy(false) }
   }
   const field = (k) => ({ value: form[k], onChange: (e) => setForm({ ...form, [k]: e.target.value }) })
 
   return (
-    <div className="lg">
+    <div className="lg-page">
       <header className="lg-top"><Logo size={30} /></header>
 
       <main className="lg-main">
         <form className="lg-form" onSubmit={submit} key={mode}>
           <div>
-            <h1>{signup ? 'Create your account' : 'Sign in'}</h1>
-            <p className="lg-lead">{signup ? 'Your email is how colleagues find you for chats and meetings.' : 'Continue to Caracal Connect.'}</p>
+            <h1>{guest ? 'Join as a guest' : signup ? 'Create your account' : 'Sign in'}</h1>
+            <p className="lg-lead">{guest ? 'No account needed. Enter your name to join the meeting.' : signup ? 'Your email is how colleagues find you for chats and meetings.' : 'Continue to Caracal Connect.'}</p>
           </div>
-          {signup && <Field label="Full name" required autoComplete="name" maxLength={60} {...field('name')} />}
+          {(signup || guest) && <Field label="Full name" required autoComplete="name" maxLength={60} {...field('name')} />}
+          {!guest && <>
           <Field label="Email" type="email" required autoComplete="email" {...field('email')} />
           <Field label="Password" type={show ? 'text' : 'password'} required minLength={6}
             autoComplete={signup ? 'new-password' : 'current-password'} {...field('password')}
             placeholder={signup ? 'At least 6 characters' : undefined}
             aside={<button type="button" className="lg-link" onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'}</button>} />
+          </>}
           {error && <div className="error">{error}</div>}
           <div className="lg-actions">
             {signup
               ? <Link to="/login" className="btn ghost">Sign in instead</Link>
               : <Link to="/signup" className="btn ghost">Create account</Link>}
-            <button className="btn primary" disabled={busy}>{busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}</button>
+            <button className="btn primary" disabled={busy}>{busy ? 'Please wait…' : guest ? 'Join as guest' : signup ? 'Create account' : 'Sign in'}</button>
           </div>
+          {/* Guest login disabled for now. To re-enable, uncomment this button and the /auth/guest endpoint in backend/main.py.
+          <button type="button" className="btn ghost" onClick={() => { setGuest(!guest); setError('') }}>{guest ? 'I have an account' : 'Continue as guest'}</button>
+          */}
         </form>
 
         <div className="lg-art" aria-hidden="true">
