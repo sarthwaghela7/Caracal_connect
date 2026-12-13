@@ -288,17 +288,18 @@ def no_guests(user: dict) -> None:
         raise HTTPException(403, "Guests can only join meetings. Create an account to use this.")
 
 
-@app.post("/api/auth/guest")
-def guest_login(body: GuestIn):
-    """Temporary account so someone with a meeting link can join without signing up."""
-    name = body.name.strip()[:60]
-    if not name:
-        raise HTTPException(400, "Enter your name")
-    uid = secrets.token_hex(8)
-    email = f"guest-{uid}{GUEST_DOMAIN}"
-    with db() as c:
-        c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(secrets.token_urlsafe(24)), time.time()))
-    return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
+# Guest login disabled for now. Uncomment to re-enable (frontend button is in pages/Auth.jsx).
+# @app.post("/api/auth/guest")
+# def guest_login(body: GuestIn):
+#     """Temporary account so someone with a meeting link can join without signing up."""
+#     name = body.name.strip()[:60]
+#     if not name:
+#         raise HTTPException(400, "Enter your name")
+#     uid = secrets.token_hex(8)
+#     email = f"guest-{uid}{GUEST_DOMAIN}"
+#     with db() as c:
+#         c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(secrets.token_urlsafe(24)), time.time()))
+#     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
 
 
 @app.post("/api/auth/login")

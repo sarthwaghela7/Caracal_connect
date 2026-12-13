@@ -95,9 +95,11 @@ export default function Auth({ mode = 'login' }) {
           <button className="btn primary au-submit" disabled={busy}>
             {busy ? 'Please wait…' : guest ? 'Join as guest' : signup ? 'Create account' : 'Log in'} {!busy && <ArrowRight size={18} />}
           </button>
+          {/* Guest login disabled for now. To re-enable, uncomment this button and the /auth/guest endpoint in backend/main.py.
           <button type="button" className="btn au-ghost au-guest" onClick={() => { setGuest(!guest); setError('') }}>
             {guest ? 'I have an account' : 'Continue as guest'}
           </button>
+          */}
           <p className="au-switch muted">
             {signup ? <>Already have an account? <Link to="/login" state={{ ...loc.state, skip: true }}>Log in</Link></>
               : <>New to Connect? <Link to="/signup" state={{ ...loc.state, skip: true }}>Create an account</Link></>}
