@@ -16,9 +16,12 @@ import { useSpeaking } from '../meet/useSpeaking.js'
 import { useMedia } from '../meet/useMedia.js'
 import { useLevel } from '../meet/useLevel.js'
 
-const FALLBACK_ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] }
+const FALLBACK_ICE = { iceServers: [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+  { urls: ['turn:openrelay.metered.ca:80', 'turn:openrelay.metered.ca:443', 'turn:openrelay.metered.ca:443?transport=tcp'], username: 'openrelayproject', credential: 'openrelayproject' },
+] }
 const GAP = 8
-const TERMINAL = ['error', 'denied', 'removed', 'replaced', 'left']
+const TERMINAL = ['error', 'denied', 'removed', 'replaced', 'left', 'ended']
 const LAYOUTS = [
   { id: 'auto', label: 'Auto', hint: 'Grid, or focus on the presenter / pinned person', icon: Sparkles },
   { id: 'tiled', label: 'Tiled', hint: 'Everyone in an equal grid', icon: LayoutGrid },
@@ -191,7 +194,12 @@ export default function Room() {
     closePc(id)
     const pc = new RTCPeerConnection(iceConfig.current)
     // the side with the lower id drives ICE restarts, so both sides never restart at once
-    const entry = { pc, initiator: user.id < id }
+    const entry = { pc, initiator: user.id < id, offerer, pending: [] }
+    // never leave a call half-connected: if it hasn't come up in 8 s, the original offerer rebuilds it
+    entry.rebuildTimer = setTimeout(() => {
+      if (pcs.current[id] !== entry || pc.connectionState === 'connected') return
+      if (offerer) { makePc(id, true); offerTo(id).catch(() => {}) } else send({ type: 'retry', to: id })
+    }, 8000)
     pcs.current[id] = entry
     const stream = media.streamRef.current
     stream.getTracks().forEach((t) => {
@@ -281,6 +289,7 @@ export default function Room() {
       case 'denied': setPhase('denied'); break
       case 'removed': setPhase('removed'); break
       case 'replaced': setPhase('replaced'); break
+      case 'ended': phaseRef.current = 'ended'; setPhase('ended'); break
       case 'welcome': {
         // fresh session (first join or reconnect): rebuild every connection
         Object.keys(pcs.current).forEach(closePc)
@@ -290,7 +299,7 @@ export default function Room() {
         setJoinedAt((t) => t || Date.now())
         const s = media.streamRef.current
         send({ type: 'state', audio: !!s.getAudioTracks()[0]?.enabled, video: !!s.getVideoTracks()[0]?.enabled, screen: !!screenTrack.current, hand: actions.current.hand })
-        for (const p of m.peers) { makePc(p.id); await offerTo(p.id) } // newcomer offers to everyone here
+        for (const p of m.peers) { makePc(p.id, true); await offerTo(p.id) } // newcomer offers to everyone here
         break
       }
       case 'lobby': setLobby(m.list); break
@@ -316,16 +325,30 @@ export default function Room() {
         await e.pc.setRemoteDescription(m.data)
         // let us send on every offered kind, so a mic/camera added later reaches them
         e.pc.getTransceivers().forEach((t) => { if (t.direction === 'recvonly') t.direction = 'sendrecv' })
+        for (const c of e.pending.splice(0)) { try { await e.pc.addIceCandidate(c) } catch {} }
         await e.pc.setLocalDescription(await e.pc.createAnswer())
         send({ type: 'answer', to: m.from, data: e.pc.localDescription })
         break
       }
       case 'answer': {
         const e = pcs.current[m.from]
-        if (e?.pc.signalingState === 'have-local-offer') await e.pc.setRemoteDescription(m.data)
+        if (e?.pc.signalingState === 'have-local-offer') {
+          await e.pc.setRemoteDescription(m.data)
+          for (const c of e.pending.splice(0)) { try { await e.pc.addIceCandidate(c) } catch {} }
+        }
         break
       }
-      case 'ice': try { await pcs.current[m.from]?.pc.addIceCandidate(m.data) } catch {} break
+      case 'retry': {
+        if (pcs.current[m.from]?.pc.connectionState !== 'connected') { makePc(m.from, true); await offerTo(m.from) }
+        break
+      }
+      case 'ice': {
+        const e = pcs.current[m.from]
+        if (!e) break
+        if (!e.pc.remoteDescription) { e.pending.push(m.data); break } // candidate beat the offer/answer
+        try { await e.pc.addIceCandidate(m.data) } catch {}
+        break
+      }
       case 'chat':
         setMessages((s) => [...s, m])
         if (panelRef.current !== 'chat') setUnread((n) => n + 1)
@@ -387,7 +410,17 @@ export default function Room() {
   }, [phase, code])
 
   const join = () => { setPhase('connecting'); connect() }
-  const leave = () => { phaseRef.current = 'left'; nav('/') }
+  const leave = () => {
+    phaseRef.current = 'left'
+    send({ type: 'bye' })
+    ws.current?.close()
+    nav('/')
+  }
+  const endForAll = () => {
+    if (!confirm('End this meeting for everyone?')) return
+    send({ type: 'end-all' })
+    leave()
+  }
 
   // ---------- my controls ----------
   const setMic = (on) => {
@@ -506,6 +539,7 @@ export default function Room() {
       removed: ['You’ve been removed from the meeting', 'The host removed you from this meeting.'],
       replaced: ['You joined from another tab', 'This meeting is open in another tab or window.'],
       left: ['You left the meeting', ''],
+      ended: ['The meeting has ended', 'The host ended this meeting for everyone.'],
     }[phase]
     return (
       <div className="center"><div className="card auth">
@@ -765,8 +799,8 @@ export default function Room() {
           )}
           <button className={`cb ${hand ? 'on' : ''}`} onClick={toggleHand} data-tip={hand ? 'Lower hand' : 'Raise hand'}><Hand size={20} /></button>
           <div className="pop-wrap">
-            <button className={`cb ${menu ? 'on' : ''}`} onClick={() => setMenu(menu ? null : 'more')} data-tip="More options"><MoreVertical size={20} /></button>
-            {menu && (
+            <button className={`cb ${menu === 'more' || menu === 'layout' ? 'on' : ''}`} onClick={() => setMenu(menu === 'more' || menu === 'layout' ? null : 'more')} data-tip="More options"><MoreVertical size={20} /></button>
+            {(menu === 'more' || menu === 'layout') && (
               <>
                 <div className="pop-bg" onClick={() => setMenu(null)} />
                 <div className="pop">
@@ -794,7 +828,18 @@ export default function Room() {
               </>
             )}
           </div>
-          <button className="cb leave" onClick={leave} data-tip="Leave call"><PhoneOff size={20} /></button>
+          <div className="pop-wrap">
+            <button className="cb leave" onClick={() => setMenu(menu === 'leave' ? null : 'leave')} data-tip="Leave call"><PhoneOff size={20} /></button>
+            {menu === 'leave' && (
+              <>
+                <div className="pop-bg" onClick={() => setMenu(null)} />
+                <div className="pop">
+                  <button className="pop-item" onClick={leave}><PhoneOff size={18} /><div>Leave call<div className="muted small">Others stay in the meeting</div></div></button>
+                  {isHost && <button className="pop-item" onClick={endForAll} style={{ color: 'var(--danger)' }}><X size={18} /><div>End meeting for everyone<div className="muted small">Removes all participants</div></div></button>}
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="bar-right">

@@ -881,6 +881,11 @@ def get_file(file_id: str, token: str = Query(default=""), download: int = 0):
 def ice_config(user: dict = Depends(current_user)):
     servers = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
     turn = os.environ.get("TURN_URLS")
+    if not turn:
+        # public relay fallback so peers behind NAT/firewalls still hear each other
+        servers.append({"urls": ["turn:openrelay.metered.ca:80", "turn:openrelay.metered.ca:443",
+                                 "turn:openrelay.metered.ca:443?transport=tcp"],
+                        "username": "openrelayproject", "credential": "openrelayproject"})
     if turn:
         servers.append({
             "urls": [u.strip() for u in turn.split(",") if u.strip()],
@@ -1087,7 +1092,7 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
                 continue
             if st.peers.get(uid) is not state:
                 continue  # still in the lobby (or kicked): ignore everything
-            if kind in ("offer", "answer", "ice"):
+            if kind in ("offer", "answer", "ice", "retry"):
                 if msg.get("to") in st.peers:
                     await hub.send(st, msg["to"], {"type": kind, "from": uid, "data": msg.get("data")})
             elif kind == "state":
@@ -1095,6 +1100,8 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
                     if k in msg:
                         state[k] = bool(msg[k])
                 await hub.broadcast(st, {"type": "peer-state", "peer": public(uid, state)}, exclude=uid)
+            elif kind == "bye":
+                break
             elif kind == "chat":
                 text = str(msg.get("text", ""))[:2000].strip()
                 if text:
@@ -1124,6 +1131,14 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
                 elif kind == "remove" and target in st.peers and target != uid:
                     st.admitted.discard(target)
                     await hub.kick(st, target, "removed", 4403)
+                elif kind == "end-all":
+                    for t in [t for t in st.peers if t != uid]:
+                        st.admitted.discard(t)
+                        await hub.kick(st, t, "ended", 4410)
+                    for t in list(st.lobby):
+                        p = st.lobby.pop(t)
+                        await hub.raw(p["ws"], {"type": "ended"})
+                    await hub.push_lobby(st)
                 elif kind == "mute" and target in st.peers:
                     await hub.send(st, target, {"type": "force-mute"})
                 elif kind == "mute-all":
