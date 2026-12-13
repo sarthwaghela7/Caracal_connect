@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowDown, ArrowLeft, Check, CheckCheck, ChevronDown, ChevronRight, ChevronUp, Copy, Download, FileText,
   Image as ImageIcon, Info, LogOut, Paperclip, Pencil, Pin, PinOff, Search, SendHorizontal, UploadCloud,
-  UserPlus, Users, Video, X, Star, SmilePlus, Photos,
+  UserPlus, Users, Video, X, Star, SmilePlus, Photos, Reply, Mood, Block, Trash,
 } from '../icons.jsx'
 import { api, fileUrl, upload } from '../api.js'
 import { useAuth } from '../App.jsx'
@@ -50,6 +50,7 @@ function MemberAvatar({ m, size = 'md' }) {
 
 function snippet(m) {
   if (!m) return ''
+  if (m.deleted) return 'This message was deleted'
   if (m.kind === 'image') return m.text || 'Photo'
   if (m.kind === 'file') return m.file?.name || 'File'
   if (ROOM_LINK.test(m.text)) return 'Video meeting invite'
@@ -60,9 +61,11 @@ function Preview({ c, me }) {
   const m = c.last
   if (!m) return <span className="muted">{isGroup(c) ? 'No messages yet' : 'Say hello'}</span>
   if (m.kind === 'system') return <span className="preview">{m.text}</span>
-  const who = m.sender_id === me ? 'You: ' : isGroup(c) ? `${(m.sender_name || '').split(' ')[0]}: ` : ''
+  const mine = m.sender_id === me
+  const who = mine ? '' : isGroup(c) ? `${(m.sender_name || '').split(' ')[0]}: ` : ''
+  if (m.deleted) return <span className="preview deleted-text"><Block size={14} />{mine ? 'You deleted this message' : 'This message was deleted'}</span>
   const icon = m.kind === 'image' ? <ImageIcon size={14} /> : m.kind === 'file' ? <Paperclip size={14} /> : null
-  return <span className="preview">{who}{icon}{icon && ' '}{snippet(m)}</span>
+  return <span className="preview">{mine && (m.seen ? <CheckCheck size={16} className="tick read" /> : <Check size={16} className="tick" />)}{who}{icon}{icon && ' '}{snippet(m)}</span>
 }
 
 // ---------- people search (single pick or multi-select) ----------
@@ -176,62 +179,157 @@ function AddMembers({ conv, onClose }) {
 
 // ---------- one message ----------
 const EMOJI = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉', '👀']
+// composer picker: the everyday set
+const PICKER = ['😀', '😂', '🤣', '😊', '😍', '😘', '😎', '🤔', '😅', '😉', '🙂', '🙃', '😇', '🥳', '😴', '😢', '😭', '😡', '😱', '🤯',
+  '👍', '👎', '👏', '🙌', '🙏', '💪', '👌', '✌️', '🤝', '👋', '❤️', '🧡', '💛', '💚', '💙', '💜', '🔥', '✨', '🎉', '✅',
+  '☕', '🍕', '🎂', '⚽', '🚀', '💡', '📅', '📎', '📞', '💬']
+const EDIT_WINDOW = 15 * 60
 
-function Message({ m, mine, uid, group, first, last, read, term, flash, onPreview, onJoin, onPin, onCopy, onReact, onStar }) {
-  const [tapped, setTapped] = useState(false)
-  const [picker, setPicker] = useState(false)
+function quoteText(q) {
+  if (!q) return ''
+  if (q.deleted) return 'This message was deleted'
+  if (q.kind === 'image') return q.text || 'Photo'
+  if (q.kind === 'file') return q.file_name || 'File'
+  if (ROOM_LINK.test(q.text)) return 'Video meeting invite'
+  return q.text
+}
+
+function Quote({ q, uid, onClick, onClose }) {
+  const name = q.sender_id === uid ? 'You' : q.sender_name
+  return (
+    <div className="quote" style={{ '--q': q.sender_id === uid ? 'var(--accent)' : colorFor(q.sender_id) }} onClick={onClick} role={onClick ? 'button' : undefined}>
+      <b className="ellipsis">{name}</b>
+      <span className="quote-text">{(q.kind === 'image' || q.kind === 'file') && !q.deleted && <Paperclip size={13} />}{quoteText(q)}</span>
+      {onClose && <button className="icon-btn sm quote-x" onClick={onClose} aria-label="Cancel"><X size={16} /></button>}
+    </div>
+  )
+}
+
+function Message({ m, mine, uid, group, first, last, read, term, flash, onPreview, onJoin, onPin, onCopy, onReact, onStar, onReply, onEdit, onDelete, onJump }) {
+  const [menu, setMenu] = useState(false)
+  const [menuUp, setMenuUp] = useState(false)
+  const row = useRef(null)
+  const openMenu = () => {
+    // open upwards when the bubble sits low in the chat, so the menu is never cut off
+    const box = row.current?.closest('.messages-scroll')?.getBoundingClientRect()
+    const b = row.current?.querySelector('.bubble')?.getBoundingClientRect()
+    setMenuUp(!!(box && b && box.bottom - b.top < 360 && b.top - box.top > box.bottom - b.top))
+    setMenu(true)
+  }
+  const touch = useRef(null)
+  useEffect(() => {
+    if (!menu) return
+    const close = (e) => { if (!e.target.closest?.('.bubble-menu, .bubble-menu-btn')) setMenu(false) }
+    const esc = (e) => e.key === 'Escape' && setMenu(false)
+    document.addEventListener('pointerdown', close); document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', esc) }
+  }, [menu])
+
   if (m.kind === 'system') {
     return <div data-mid={m.id} className="system-msg"><span>{m.text}</span></div>
   }
-  const room = m.kind === 'text' && m.text.match(ROOM_LINK)
+  const deleted = m.deleted
+  const room = !deleted && m.kind === 'text' && m.text.match(ROOM_LINK)
+  const canEdit = mine && !deleted && m.kind === 'text' && !room && Date.now() / 1000 - m.created_at < EDIT_WINDOW
+
+  // touch: swipe right to reply, long-press for the menu
+  const onTouchStart = (e) => {
+    const t = e.touches[0]
+    touch.current = { x: t.clientX, y: t.clientY, dx: 0, lock: null, timer: setTimeout(() => { touch.current && !touch.current.dx && openMenu() }, 480) }
+  }
+  const onTouchMove = (e) => {
+    const s = touch.current; if (!s) return
+    const t = e.touches[0]; const dx = t.clientX - s.x; const dy = t.clientY - s.y
+    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) clearTimeout(s.timer)
+    if (s.lock == null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) s.lock = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+    if (s.lock !== 'x' || deleted) return
+    s.dx = Math.max(0, Math.min(dx, 80))
+    row.current.style.setProperty('--swipe', `${s.dx}px`)
+    row.current.classList.toggle('swipe-ready', s.dx > 56)
+  }
+  const onTouchEnd = () => {
+    const s = touch.current; if (!s) return
+    clearTimeout(s.timer)
+    if (s.dx > 56) onReply(m)
+    row.current.style.setProperty('--swipe', '0px'); row.current.classList.remove('swipe-ready')
+    touch.current = null
+  }
+
+  const act = (fn) => () => { setMenu(false); fn() }
   return (
-    <div data-mid={m.id} onClick={(e) => { if (!e.target.closest('a,button,input,textarea')) setTapped((v) => !v) }} className={`msg-row ${tapped ? 'actions-open' : ''} ${mine ? 'mine' : ''} ${first ? 'first' : ''} ${last ? 'last' : ''} ${flash ? 'flash' : ''} ${group ? 'in-group' : ''}`}>
-      {group && !mine && <span className="msg-avatar">{last && <Avatar id={m.sender_id} name={m.sender_name} />}</span>}
-      <div className={`bubble kind-${m.kind} ${room ? 'kind-invite' : ''} ${m.pinned_at ? 'is-pinned' : ''} ${m.starred ? 'is-starred' : ''}`}>
+    <div ref={row} data-mid={m.id} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} onTouchCancel={onTouchEnd}
+      onContextMenu={(e) => { if (matchMedia('(hover: none)').matches) e.preventDefault() }}
+      className={`msg-row ${menu ? 'menu-open' : ''} ${mine ? 'mine' : ''} ${first ? 'first' : ''} ${last ? 'last' : ''} ${flash ? 'flash' : ''} ${group ? 'in-group' : ''}`}>
+      <span className="swipe-reply" aria-hidden="true"><Reply size={18} /></span>
+      {group && !mine && <span className="msg-avatar">{first && <Avatar id={m.sender_id} name={m.sender_name} />}</span>}
+      <div className={`bubble kind-${deleted ? 'deleted' : m.kind} ${room ? 'kind-invite' : ''} ${first ? 'tail' : ''} ${m.reply ? 'has-quote' : ''}`}>
         {group && !mine && first && <div className="sender" style={{ color: colorFor(m.sender_id) }}>{m.sender_name}</div>}
-        {m.kind === 'image' && (
-          <button className="img-btn" onClick={() => onPreview(m)} aria-label={`Preview ${m.file.name}`}><img src={fileUrl(m.file.id)} alt={m.file.name} loading="lazy" /></button>
-        )}
-        {m.kind === 'file' && (
-          <div className="file-card">
-            <button className="file-open" onClick={() => onPreview(m)} aria-label={`Preview ${m.file.name}`}>
-              <span className="file-icon"><FileGlyph file={m.file} size={20} /></span>
-              <span className="grow ellipsis"><span className="ellipsis file-name"><Highlight text={m.file.name} term={term} /></span>
-                <span className="small file-meta">{fileSize(m.file.size)} · {m.file.name.split('.').pop()?.toUpperCase()}</span></span>
-            </button>
-            <a className="icon-btn file-dl" href={fileUrl(m.file.id, true)} download={m.file.name} title="Download" aria-label={`Download ${m.file.name}`}><Download size={18} /></a>
-          </div>
-        )}
-        {room ? (
-          <div className="invite">
-            <span className="file-icon"><Video size={20} /></span>
-            <div className="grow"><b>Video meeting</b><div className="small file-meta">{room[1]}</div></div>
-            <button className="btn small primary" onClick={() => onJoin(room[1])}>Join</button>
-          </div>
-        ) : m.text && <div className="text"><RichText text={m.text} term={term} /></div>}
+        {m.reply && !deleted && <Quote q={m.reply} uid={uid} onClick={() => onJump(m.reply.id)} />}
+        {deleted ? (
+          <div className="text deleted-text"><Block size={15} />{mine ? 'You deleted this message' : 'This message was deleted'}</div>
+        ) : <>
+          {m.kind === 'image' && (
+            <button className="img-btn" onClick={() => onPreview(m)} aria-label={`Preview ${m.file.name}`}><img src={fileUrl(m.file.id)} alt={m.file.name} loading="lazy" /></button>
+          )}
+          {m.kind === 'file' && (
+            <div className="file-card">
+              <button className="file-open" onClick={() => onPreview(m)} aria-label={`Preview ${m.file.name}`}>
+                <span className="file-icon"><FileGlyph file={m.file} size={20} /></span>
+                <span className="grow ellipsis"><span className="ellipsis file-name"><Highlight text={m.file.name} term={term} /></span>
+                  <span className="small file-meta">{fileSize(m.file.size)} · {m.file.name.split('.').pop()?.toUpperCase()}</span></span>
+              </button>
+              <a className="icon-btn file-dl" href={fileUrl(m.file.id, true)} download={m.file.name} title="Download" aria-label={`Download ${m.file.name}`}><Download size={18} /></a>
+            </div>
+          )}
+          {room ? (
+            <div className="invite">
+              <span className="file-icon"><Video size={20} /></span>
+              <div className="grow"><b>Video meeting</b><div className="small file-meta">{room[1]}</div></div>
+              <button className="btn small primary" onClick={() => onJoin(room[1])}>Join</button>
+            </div>
+          ) : m.text && <div className="text"><RichText text={m.text} term={term} /></div>}
+        </>}
+        <span className="meta">
+          {m.starred && <Star size={11} className="star-mark" />}{m.pinned_at && <Pin size={11} className="pin-mark" />}
+          {m.edited_at && !deleted && <span className="edited">Edited</span>}
+          {timeOf(m.created_at)}{mine && !deleted && (read ? <CheckCheck size={15} className="read" /> : <Check size={15} />)}
+        </span>
         {m.reactions?.length > 0 && (
           <div className="reacts">
             {m.reactions.map((r) => (
               <button key={r.emoji} className={`react ${r.user_ids.includes(uid) ? 'me' : ''}`} onClick={() => onReact(m, r.emoji)}
-                title={r.user_ids.includes(uid) ? 'Click to remove your reaction' : 'React'}>
-                <span>{r.emoji}</span><b>{r.user_ids.length}</b>
+                title={r.user_ids.includes(uid) ? 'Tap to remove your reaction' : 'React'}>
+                <span>{r.emoji}</span>{r.user_ids.length > 1 && <b>{r.user_ids.length}</b>}
               </button>
             ))}
           </div>
         )}
-        <span className="meta">{m.starred && <Star size={11} className="star-mark" />}{m.pinned_at && <Pin size={11} className="pin-mark" />}{timeOf(m.created_at)}{mine && (read ? <CheckCheck size={14} className="read" /> : <Check size={14} />)}</span>
-      </div>
-      <div className="msg-actions">
-        <button onClick={() => setPicker((v) => !v)} title="React" aria-label="React"><SmilePlus size={15} /></button>
-        <button onClick={() => onStar(m)} title={m.starred ? 'Unstar' : 'Star message'} className={m.starred ? 'on' : ''}><Star size={15} className={m.starred ? 'filled' : ''} /></button>
-        <button onClick={() => onPin(m)} title={m.pinned_at ? 'Unpin' : 'Pin message'}>{m.pinned_at ? <PinOff size={15} /> : <Pin size={15} />}</button>
-        {m.text && <button onClick={() => onCopy(m)} title="Copy text"><Copy size={15} /></button>}
-        {picker && (
-          <div className="emoji-pop" onMouseLeave={() => setPicker(false)}>
-            {EMOJI.map((e) => <button key={e} onClick={() => { setPicker(false); setTapped(false); onReact(m, e) }}>{e}</button>)}
+        <button className="bubble-menu-btn" onClick={() => (menu ? setMenu(false) : openMenu())} aria-label="Message options" aria-expanded={menu}><ChevronDown size={18} /></button>
+        {menu && (
+          <div className={`bubble-menu ${menuUp ? 'up' : ''}`} role="menu">
+            {!deleted && (
+              <div className="bm-react">
+                {EMOJI.slice(0, 6).map((e) => {
+                  const on = m.reactions?.some((r) => r.emoji === e && r.user_ids.includes(uid))
+                  return <button key={e} className={on ? 'on' : ''} onClick={act(() => onReact(m, e))}>{e}</button>
+                })}
+              </div>
+            )}
+            {!deleted && <button role="menuitem" onClick={act(() => onReply(m))}><Reply size={18} />Reply</button>}
+            {!deleted && m.text && <button role="menuitem" onClick={act(() => onCopy(m))}><Copy size={18} />Copy</button>}
+            {canEdit && <button role="menuitem" onClick={act(() => onEdit(m))}><Pencil size={18} />Edit</button>}
+            {!deleted && <button role="menuitem" onClick={act(() => onStar(m))}><Star size={18} />{m.starred ? 'Unstar' : 'Star'}</button>}
+            {!deleted && <button role="menuitem" onClick={act(() => onPin(m))}>{m.pinned_at ? <PinOff size={18} /> : <Pin size={18} />}{m.pinned_at ? 'Unpin' : 'Pin'}</button>}
+            <button role="menuitem" className="danger" onClick={act(() => onDelete(m))}><Trash size={18} />Delete</button>
           </div>
         )}
       </div>
+      {!deleted && (
+        <div className="msg-actions">
+          <button onClick={openMenu} title="React" aria-label="React"><Mood size={18} /></button>
+          <button onClick={() => onReply(m)} title="Reply" aria-label="Reply"><Reply size={18} /></button>
+        </div>
+      )}
     </div>
   )
 }
@@ -410,6 +508,13 @@ function ChatView({ conv, jump, onBack, base }) {
   const [uploads, setUploads] = useState([])
   const [drag, setDrag] = useState(false)
   const [error, setError] = useState('')
+  const [replyTo, setReplyTo] = useState(null)
+  const [editing, setEditing] = useState(null)
+  const [delTarget, setDelTarget] = useState(null)
+  const [emojiOpen, setEmojiOpen] = useState(false)
+  // unread marker: remembered when the chat opens, so it stays put while you read
+  const unreadAtOpen = useRef(conv.unread || 0)
+  const [unreadFrom, setUnreadFrom] = useState(null)
 
   const scroller = useRef(null)
   const inputRef = useRef(null)
@@ -450,6 +555,15 @@ function ChatView({ conv, jump, onBack, base }) {
     ]).then(([r, rs, p]) => {
       if (!alive) return
       setMessages(r.messages); setHasMore(r.has_more); setReads(rs.reads); setPins(p); setLoading(false)
+      const theirs = r.messages.filter((m) => m.sender_id !== user.id && m.kind !== 'system')
+      const n = unreadAtOpen.current
+      if (n > 0 && theirs.length) {
+        const first = theirs[Math.max(0, theirs.length - n)]
+        setUnreadFrom({ id: first.id, n: Math.min(n, theirs.length) })
+        stickBottom.current = false
+        requestAnimationFrame(() => requestAnimationFrame(() =>
+          scroller.current?.querySelector('.unread-sep')?.scrollIntoView({ block: 'start' })))
+      }
     }).catch((e) => { setError(e.message); setLoading(false) })
     chat.activeRef.current = conv.id
     setTimeout(() => inputRef.current?.focus(), 0)
@@ -486,6 +600,11 @@ function ChatView({ conv, jump, onBack, base }) {
       typingTimers.current[m.id] = setTimeout(() => setTyping((t) => { const n = { ...t }; delete n[m.id]; return n }), 3500)
     } else if (m.type === 'read' && m.conv_id === conv.id) {
       setReads((r) => ({ ...r, [m.id]: Math.max(r[m.id] || 0, m.message_id) }))
+    } else if (m.type === 'message_update' && m.message.conv_id === conv.id) {
+      const u = m.message
+      setMessages((ms) => ms.map((x) => (x.id === u.id ? { ...u, starred: u.deleted ? false : x.starred }
+        : x.reply_to === u.id ? { ...x, reply: x.reply && { ...x.reply, text: u.text, deleted: u.deleted } } : x)))
+      if (u.deleted) setPins((ps) => ps.filter((p) => p.id !== u.id))
     } else if (m.type === 'reaction' && m.conv_id === conv.id) {
       setMessages((ms) => ms.map((x) => (x.id === m.message_id ? { ...x, reactions: m.reactions } : x)))
     } else if (m.type === 'pin' && m.message.conv_id === conv.id) {
@@ -561,6 +680,26 @@ function ChatView({ conv, jump, onBack, base }) {
     try { await api(`/conversations/${conv.id}/messages/${m.id}/react`, { method: 'POST', body: { emoji } }) }
     catch (e) { setError(e.message) }
   }
+  const startReply = (m) => { setEditing(null); setReplyTo(m); setTimeout(() => inputRef.current?.focus(), 0) }
+  const startEdit = (m) => {
+    setReplyTo(null); setFiles([]); setEditing(m); setText(m.text)
+    setTimeout(() => { const el = inputRef.current; if (!el) return; el.focus(); el.setSelectionRange(el.value.length, el.value.length); el.style.height = ''; el.style.height = `${Math.min(el.scrollHeight, 160)}px` }, 0)
+  }
+  const cancelCompose = () => { if (editing) setText(''); setEditing(null); setReplyTo(null) }
+  const deleteMsg = async (m, scope) => {
+    setDelTarget(null)
+    try {
+      await api(`/conversations/${conv.id}/messages/${m.id}?scope=${scope}`, { method: 'DELETE' })
+      if (scope === 'me') setMessages((ms) => ms.filter((x) => x.id !== m.id))
+    } catch (e) { setError(e.message) }
+  }
+  const insertEmoji = (e) => {
+    const el = inputRef.current
+    const a = el ? el.selectionStart : text.length; const b = el ? el.selectionEnd : text.length
+    const next = text.slice(0, a) + e + text.slice(b)
+    setText(next)
+    requestAnimationFrame(() => { if (el) { el.focus(); el.setSelectionRange(a + e.length, a + e.length) } })
+  }
   const copyText = async (m) => { await navigator.clipboard.writeText(m.text); flashNotice('Copied to clipboard') }
   const cyclePin = () => {
     if (!pins.length) return
@@ -584,25 +723,47 @@ function ChatView({ conv, jump, onBack, base }) {
   })
   const sendAll = async () => {
     const t = text.trim(); const fs = files
+    if (editing) {
+      const m = editing
+      if (!t) return
+      setEditing(null); setText(''); setError('')
+      if (inputRef.current) inputRef.current.style.height = ''
+      if (t === m.text) return
+      patchMsg(m.id, { text: t, edited_at: Date.now() / 1000 })
+      try { await api(`/conversations/${conv.id}/messages/${m.id}`, { method: 'PATCH', body: { text: t } }) }
+      catch (e) { patchMsg(m.id, { text: m.text, edited_at: m.edited_at }); setError(e.message) }
+      return
+    }
     if (!t && !fs.length) return
-    setText(''); setFiles([]); setError(''); stickBottom.current = true
+    const reply = replyTo
+    setText(''); setFiles([]); setError(''); setReplyTo(null); setEmojiOpen(false); stickBottom.current = true
     if (inputRef.current) inputRef.current.style.height = ''
     const path = `/conversations/${conv.id}/messages`
     if (t) {
       const form = new FormData(); form.append('text', t)
-      try { addMessage(await upload(path, form)) } catch (e) { setError(e.message); setText(t) }
+      if (reply) form.append('reply_to', reply.id)
+      try { addMessage(await upload(path, form)) } catch (e) { setError(e.message); setText(t); setReplyTo(reply) }
     }
-    for (const f of fs) {
+    for (const [i, f] of fs.entries()) {
       const key = f.key
       setUploads((u) => [...u, { key, name: f.file.name, progress: 0 }])
       const form = new FormData(); form.append('file', f.file)
+      if (reply && !t && i === 0) form.append('reply_to', reply.id)
       upload(path, form, (p) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, progress: p } : x))))
         .then((m) => { addMessage(m); setUploads((u) => u.filter((x) => x.key !== key)) })
         .catch((e) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: e.message } : x))))
         .finally(() => f.url && URL.revokeObjectURL(f.url))
     }
   }
-  const onKey = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); sendAll() } }
+  const onKey = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); sendAll() }
+    else if (e.key === 'Escape' && (replyTo || editing || emojiOpen)) { e.preventDefault(); setEmojiOpen(false); cancelCompose() }
+    else if (e.key === 'ArrowUp' && !text && !editing) {
+      // like WhatsApp desktop: Up edits your last message
+      const lastMine = [...messages].reverse().find((m) => m.sender_id === user.id && m.kind === 'text' && !m.deleted)
+      if (lastMine && Date.now() / 1000 - lastMine.created_at < EDIT_WINDOW && !ROOM_LINK.test(lastMine.text)) { e.preventDefault(); startEdit(lastMine) }
+    }
+  }
   const onType = (e) => {
     setText(e.target.value)
     e.target.style.height = ''; e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`
@@ -639,6 +800,7 @@ function ChatView({ conv, jump, onBack, base }) {
   messages.forEach((m, i) => {
     const prev = messages[i - 1]; const next = messages[i + 1]
     if (!prev || dayLabel(prev.created_at) !== dayLabel(m.created_at)) rows.push({ day: dayLabel(m.created_at), key: `d${m.id}` })
+    if (unreadFrom && m.id === unreadFrom.id) rows.push({ unread: unreadFrom.n, key: 'unread' })
     const same = (a, b) => a && b && a.kind !== 'system' && b.kind !== 'system' && a.sender_id === b.sender_id
       && Math.abs(b.created_at - a.created_at) < 300 && dayLabel(a.created_at) === dayLabel(b.created_at)
     rows.push({ m, first: !same(prev, m), last: !same(m, next), key: m.id })
@@ -705,7 +867,9 @@ function ChatView({ conv, jump, onBack, base }) {
           {hasMore && !loading && <div className="load-more small muted">Scroll up for older messages</div>}
           {rows.map((r) => r.day
             ? <div key={r.key} className="day-sep"><span>{r.day}</span></div>
-            : <Message key={r.key} uid={user.id} onReact={react} onStar={toggleStar} m={r.m} mine={r.m.sender_id === user.id && r.m.kind !== 'system'} group={group}
+            : r.unread ? <div key={r.key} className="unread-sep"><span>{r.unread} unread message{r.unread > 1 ? 's' : ''}</span></div>
+            : <Message key={r.key} uid={user.id} onReact={react} onStar={toggleStar} m={r.m}
+                onReply={startReply} onEdit={startEdit} onDelete={setDelTarget} onJump={jumpTo} mine={r.m.sender_id === user.id && r.m.kind !== 'system'} group={group}
                 first={r.first} last={r.last} read={r.m.id <= readUpTo} term={searchOpen ? dsq : ''} flash={flash === r.m.id}
                 onPreview={(m) => setPreview(m.file.id)} onJoin={(code) => nav(`/room/${code}`)} onPin={togglePin} onCopy={copyText} />)}
           {uploads.map((u) => (
@@ -739,11 +903,27 @@ function ChatView({ conv, jump, onBack, base }) {
               ))}
             </div>
           )}
+          {(replyTo || editing) && (
+            <div className="compose-ctx">
+              {editing
+                ? <div className="quote edit-quote"><b><Pencil size={13} /> Edit message</b><span className="quote-text">{editing.text}</span>
+                    <button className="icon-btn sm quote-x" onClick={cancelCompose} aria-label="Cancel editing"><X size={16} /></button></div>
+                : <Quote q={{ ...replyTo, file_name: replyTo.file?.name }} uid={user.id} onClose={cancelCompose} />}
+            </div>
+          )}
+          {emojiOpen && (
+            <div className="emoji-panel" role="dialog" aria-label="Emoji">
+              {PICKER.map((e) => <button key={e} onClick={() => insertEmoji(e)}>{e}</button>)}
+            </div>
+          )}
           <div className="composer-row">
-            <button className="icon-btn" onClick={() => fileInput.current?.click()} title="Attach images or files"><Paperclip size={20} /></button>
+            <button className={`icon-btn ${emojiOpen ? 'active' : ''}`} onClick={() => setEmojiOpen((v) => !v)} title="Emoji" aria-label="Emoji"><Mood size={22} /></button>
+            {!editing && <button className="icon-btn" onClick={() => fileInput.current?.click()} title="Attach images or files" aria-label="Attach"><Paperclip size={21} /></button>}
             <input ref={fileInput} type="file" multiple hidden onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
-            <textarea ref={inputRef} rows={1} placeholder={`Message ${group ? conv.title : conv.other.name.split(' ')[0]}…`} value={text} onChange={onType} onKeyDown={onKey} onPaste={onPaste} />
-            <button className="send-btn" onClick={sendAll} disabled={!text.trim() && !files.length} title="Send (Enter)"><SendHorizontal size={20} /></button>
+            <textarea ref={inputRef} rows={1} placeholder={editing ? 'Edit message' : 'Type a message'} value={text} onChange={onType} onKeyDown={onKey} onPaste={onPaste} />
+            <button className="send-btn" onClick={sendAll} disabled={!text.trim() && !files.length} title={editing ? 'Save (Enter)' : 'Send (Enter)'} aria-label={editing ? 'Save' : 'Send'}>
+              {editing ? <Check size={22} /> : <SendHorizontal size={20} />}
+            </button>
           </div>
         </footer>
 
@@ -760,6 +940,15 @@ function ChatView({ conv, jump, onBack, base }) {
         onJump={(id) => { jumpTo(id); if (matchMedia('(max-width: 1100px)').matches) setDrawer(null) }}
         onUnpin={togglePin} onAdd={() => setAdding(true)} />}
       {adding && <AddMembers conv={conv} onClose={() => setAdding(false)} />}
+      {delTarget && (
+        <Modal title="Delete message?" onClose={() => setDelTarget(null)} className="del-modal">
+          <div className="del-actions">
+            {delTarget.sender_id === user.id && !delTarget.deleted && <button className="btn ghost" onClick={() => deleteMsg(delTarget, 'everyone')}>Delete for everyone</button>}
+            <button className="btn ghost" onClick={() => deleteMsg(delTarget, 'me')}>Delete for me</button>
+            <button className="btn ghost" onClick={() => setDelTarget(null)}>Cancel</button>
+          </div>
+        </Modal>
+      )}
 
       {preview && attachments.length > 0 && (
         <FilePreview items={attachments} index={Math.max(0, attachments.findIndex((f) => f.id === preview))} onClose={() => setPreview(null)} />
@@ -781,6 +970,7 @@ export default function Chats({ kind = 'dm' }) {
   const [msgHits, setMsgHits] = useState([])
   const [modal, setModal] = useState(false)
   const [jump, setJump] = useState(null)
+  const [only, setOnly] = useState('all') // all | unread
 
   const mine = useMemo(() => chat.convs.filter((c) => (groups ? c.kind === 'group' : c.kind !== 'group')), [chat.convs, groups])
   const convById = Object.fromEntries(mine.map((c) => [c.id, c]))
@@ -795,11 +985,11 @@ export default function Chats({ kind = 'dm' }) {
 
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase()
-    if (!s) return mine
+    if (!s) return only === 'unread' ? mine.filter((c) => c.unread > 0 || c.id === id) : mine
     return mine.filter((c) => (groups
       ? c.title.toLowerCase().includes(s) || c.members.some((m) => m.name.toLowerCase().includes(s) || m.email.includes(s))
       : c.other.name.toLowerCase().includes(s) || c.other.email.includes(s)))
-  }, [q, mine, groups])
+  }, [q, mine, groups, only, id])
   const hits = msgHits.filter((m) => convById[m.conv_id])
 
   const pick = async (u) => { const c = await chat.openWith(u.id); setModal(false); setQ(''); nav(`/chats/${c.id}`) }
@@ -819,6 +1009,15 @@ export default function Chats({ kind = 'dm' }) {
           <input placeholder={groups ? 'Search groups and messages' : 'Search chats and messages'} value={q} onChange={(e) => setQ(e.target.value)} />
           {q && <button className="icon-btn sm" onClick={() => setQ('')}><X size={15} /></button>}
         </div>
+        {!q && (
+          <div className="list-chips" role="tablist">
+            {['all', 'unread'].map((k) => (
+              <button key={k} role="tab" aria-selected={only === k} className={only === k ? 'on' : ''} onClick={() => setOnly(k)}>
+                {k === 'all' ? 'All' : 'Unread'}{k === 'unread' && mine.some((c) => c.unread) ? ` ${mine.filter((c) => c.unread).length}` : ''}
+              </button>
+            ))}
+          </div>
+        )}
         {!chat.connected && <div className="conn-warn small">Reconnecting… new messages will appear shortly.</div>}
 
         <div className="chat-list-scroll">
@@ -831,7 +1030,7 @@ export default function Chats({ kind = 'dm' }) {
                   <span className="conv-name ellipsis">
                     <Highlight text={titleOf(c)} term={q.trim()} />
                   </span>
-                  <span className="conv-time small">{c.last ? shortDate(c.last.created_at) : ''}</span>
+                  <span className={`conv-time small ${c.unread ? 'accent' : ''}`}>{c.last ? shortDate(c.last.created_at) : ''}</span>
                 </div>
                 <div className="row between">
                   <span className="conv-sub small ellipsis">
@@ -846,6 +1045,7 @@ export default function Chats({ kind = 'dm' }) {
               </div>
             </button>
           ))}
+          {!q && only === 'unread' && filtered.length === 0 && <p className="muted small list-empty">No unread {groups ? 'groups' : 'chats'}.</p>}
           {q && filtered.length === 0 && <p className="muted small list-empty">No {groups ? 'groups' : 'chats'} match “{q}”.</p>}
 
           {dq.length >= 2 && (

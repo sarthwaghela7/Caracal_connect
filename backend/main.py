@@ -157,6 +157,13 @@ SCHEMA = [
         pinned_at DOUBLE PRECISION,
         pinned_by TEXT)""",
     "CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id)",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to BIGINT",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at DOUBLE PRECISION",
+    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at DOUBLE PRECISION",
+    """CREATE TABLE IF NOT EXISTS hidden_messages (
+        message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        PRIMARY KEY (message_id, user_id))""",
     """CREATE TABLE IF NOT EXISTS reads (
         conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id),
@@ -174,7 +181,7 @@ SCHEMA = [
         created_at DOUBLE PRECISION NOT NULL,
         PRIMARY KEY (message_id, user_id))""",
 ]
-TABLES = ["reactions", "stars", "users", "tokens", "rooms", "attendance", "conversations", "conv_members", "files", "messages", "reads"]
+TABLES = ["hidden_messages", "reactions", "stars", "users", "tokens", "rooms", "attendance", "conversations", "conv_members", "files", "messages", "reads"]
 
 
 def init_db() -> None:
@@ -421,7 +428,11 @@ def conv_for(conv_id: str, uid: str):
 def message_out(row) -> dict:
     m = {"id": row["id"], "conv_id": row["conv_id"], "sender_id": row["sender_id"], "kind": row["kind"],
          "text": row["text"], "created_at": row["created_at"], "file": None,
-         "pinned_at": row["pinned_at"], "pinned_by": row["pinned_by"]}
+         "pinned_at": row["pinned_at"], "pinned_by": row["pinned_by"],
+         "reply_to": row.get("reply_to"), "edited_at": row.get("edited_at"), "deleted": bool(row.get("deleted_at"))}
+    if m["deleted"]:
+        m["text"] = ""
+        return m
     if row["file_id"]:
         m["file"] = {"id": row["file_id"], "name": row["f_name"], "mime": row["f_mime"], "size": row["f_size"]}
     return m
@@ -441,8 +452,26 @@ def reactions_for(c: Conn, ids: List[int]) -> Dict[int, List[dict]]:
     return {k: [{"emoji": e, "user_ids": u} for e, u in v.items()] for k, v in out.items()}
 
 
+def reply_previews(c: Conn, msgs: List[dict]) -> None:
+    """Attach a small quote of the message each one replies to."""
+    ids = list({m["reply_to"] for m in msgs if m.get("reply_to")})
+    if not ids:
+        return
+    ph = ",".join("?" * len(ids))
+    rows = c.execute(f"""SELECT m.id, m.sender_id, m.kind, m.text, m.deleted_at, u.name AS sender_name, f.name AS f_name
+                         FROM messages m JOIN users u ON u.id = m.sender_id LEFT JOIN files f ON f.id = m.file_id
+                         WHERE m.id IN ({ph})""", tuple(ids)).fetchall()
+    by_id = {r["id"]: {"id": r["id"], "sender_id": r["sender_id"], "sender_name": r["sender_name"], "kind": r["kind"],
+                       "text": "" if r["deleted_at"] else r["text"][:300], "file_name": None if r["deleted_at"] else r["f_name"],
+                       "deleted": bool(r["deleted_at"])} for r in rows}
+    for m in msgs:
+        if m.get("reply_to"):
+            m["reply"] = by_id.get(m["reply_to"])
+
+
 def decorate(c: Conn, msgs: List[dict], uid: Optional[str]) -> List[dict]:
-    """Add reactions (shared) and the viewer's own starred flag."""
+    """Add reactions (shared), reply quotes and the viewer's own starred flag."""
+    reply_previews(c, msgs)
     ids = [m["id"] for m in msgs]
     rx = reactions_for(c, ids)
     starred = set()
@@ -474,6 +503,10 @@ def conv_summary(c: Conn, conv, uid: str) -> dict:
     if last:
         sender = c.execute("SELECT name FROM users WHERE id=?", (last["sender_id"],)).fetchone()
         out["last"]["sender_name"] = sender["name"] if sender else ""
+        # read ticks in the chat list: has everyone else read my latest message?
+        if last["sender_id"] == uid:
+            others = c.execute("SELECT MIN(COALESCE(r.last_read, 0)) FROM conv_members m LEFT JOIN reads r ON r.conv_id = m.conv_id AND r.user_id = m.user_id WHERE m.conv_id=? AND m.user_id != ?", (conv["id"], uid)).fetchone()[0]
+            out["last"]["seen"] = bool(others is not None and others >= last["id"])
     if conv["kind"] == "group":
         out.update(title=conv["title"], created_by=conv["created_by"], members=members_out(c, conv["id"]))
     else:
@@ -505,6 +538,8 @@ async def broadcast_message(conv_id: str, msg_id: int) -> dict:
     with db() as c:
         out = message_out(c.execute(MSG_SELECT + " WHERE m.id=?", (msg_id,)).fetchone())
         out["sender_name"] = c.execute("SELECT name FROM users WHERE id=?", (out["sender_id"],)).fetchone()["name"]
+        reply_previews(c, [out])
+        out["reactions"] = reactions_for(c, [msg_id]).get(msg_id, [])
     await users_hub.push_many(member_ids(conv_id), {"type": "message", "message": out})
     return out
 
@@ -672,8 +707,10 @@ def get_messages(conv_id: str, before: Optional[int] = None, limit: int = 50, us
     limit = max(1, min(limit, 100))
     with db() as c:
         rows = c.execute(
-            MSG_SELECT + " WHERE m.conv_id=? AND m.id < ? ORDER BY m.id DESC LIMIT ?",
-            (conv_id, before or 2 ** 62, limit)).fetchall()
+            MSG_SELECT + """ WHERE m.conv_id=? AND m.id < ?
+              AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.message_id = m.id AND h.user_id = ?)
+              ORDER BY m.id DESC LIMIT ?""",
+            (conv_id, before or 2 ** 62, user["id"], limit)).fetchall()
         name_of = {r["id"]: r["name"] for r in c.execute(
             "SELECT u.id, u.name FROM users u WHERE u.id IN (SELECT DISTINCT sender_id FROM messages WHERE conv_id=?)", (conv_id,))}
     msgs = []
@@ -688,12 +725,17 @@ def get_messages(conv_id: str, before: Optional[int] = None, limit: int = 50, us
 async def send_message(
     conv_id: str,
     text: str = Form(default=""),
+    reply_to: Optional[int] = Form(default=None),
     file: Optional[UploadFile] = File(default=None),
     user: dict = Depends(current_user),
 ):
     conv = conv_for(conv_id, user["id"])
     if not conv:
         raise HTTPException(404, "Chat not found")
+    if reply_to:
+        with db() as c:
+            if not c.execute("SELECT 1 FROM messages WHERE id=? AND conv_id=? AND kind!='system'", (reply_to, conv_id)).fetchone():
+                reply_to = None
     text = text.strip()[:5000]
     file_id = None
     kind = "text"
@@ -713,12 +755,70 @@ async def send_message(
     now = time.time()
     with db() as c:
         msg_id = c.execute(
-            "INSERT INTO messages (conv_id, sender_id, kind, text, file_id, created_at) VALUES (?,?,?,?,?,?) RETURNING id",
-            (conv_id, user["id"], kind, text, file_id, now)).fetchone()["id"]
+            "INSERT INTO messages (conv_id, sender_id, kind, text, file_id, created_at, reply_to) VALUES (?,?,?,?,?,?,?) RETURNING id",
+            (conv_id, user["id"], kind, text, file_id, now, reply_to)).fetchone()["id"]
         c.execute("UPDATE conversations SET last_at=? WHERE id=?", (now, conv_id))
         c.execute("""INSERT INTO reads VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
                      DO UPDATE SET last_read=excluded.last_read""", (conv_id, user["id"], msg_id))
     return await broadcast_message(conv_id, msg_id)
+
+
+EDIT_WINDOW = 15 * 60  # seconds after sending that a message can still be edited
+
+
+class EditIn(BaseModel):
+    text: str
+
+
+async def push_update(conv_id: str, msg_id: int) -> dict:
+    """Send the current state of an edited or deleted message to every member."""
+    with db() as c:
+        out = message_out(c.execute(MSG_SELECT + " WHERE m.id=?", (msg_id,)).fetchone())
+        out["sender_name"] = c.execute("SELECT name FROM users WHERE id=?", (out["sender_id"],)).fetchone()["name"]
+        reply_previews(c, [out])
+        out["reactions"] = reactions_for(c, [msg_id]).get(msg_id, [])
+    await users_hub.push_many(member_ids(conv_id), {"type": "message_update", "message": out})
+    await push_summaries(conv_id, event="conversation_update")
+    return out
+
+
+@app.patch("/api/conversations/{conv_id}/messages/{msg_id}")
+async def edit_message(conv_id: str, msg_id: int, body: EditIn, user: dict = Depends(current_user)):
+    if not conv_for(conv_id, user["id"]):
+        raise HTTPException(404, "Chat not found")
+    text = body.text.strip()[:5000]
+    if not text:
+        raise HTTPException(400, "Message is empty")
+    with db() as c:
+        row = c.execute("SELECT sender_id, kind, created_at, deleted_at FROM messages WHERE id=? AND conv_id=?", (msg_id, conv_id)).fetchone()
+        if not row or row["kind"] != "text" or row["deleted_at"]:
+            raise HTTPException(404, "Message not found")
+        if row["sender_id"] != user["id"]:
+            raise HTTPException(403, "You can only edit your own messages")
+        if time.time() - row["created_at"] > EDIT_WINDOW:
+            raise HTTPException(400, "Messages can only be edited for 15 minutes after sending")
+        c.execute("UPDATE messages SET text=?, edited_at=? WHERE id=?", (text, time.time(), msg_id))
+    return await push_update(conv_id, msg_id)
+
+
+@app.delete("/api/conversations/{conv_id}/messages/{msg_id}")
+async def delete_message(conv_id: str, msg_id: int, scope: str = "me", user: dict = Depends(current_user)):
+    """scope=me hides the message for the caller; scope=everyone (sender only) deletes it for all."""
+    if not conv_for(conv_id, user["id"]):
+        raise HTTPException(404, "Chat not found")
+    with db() as c:
+        row = c.execute("SELECT sender_id, kind FROM messages WHERE id=? AND conv_id=?", (msg_id, conv_id)).fetchone()
+        if not row or row["kind"] == "system":
+            raise HTTPException(404, "Message not found")
+        if scope != "everyone":
+            c.execute("INSERT INTO hidden_messages VALUES (?,?) ON CONFLICT DO NOTHING", (msg_id, user["id"]))
+            return {"ok": True, "hidden": msg_id}
+        if row["sender_id"] != user["id"]:
+            raise HTTPException(403, "You can only delete your own messages for everyone")
+        c.execute("UPDATE messages SET deleted_at=?, text='', pinned_at=NULL, pinned_by=NULL WHERE id=?", (time.time(), msg_id))
+        c.execute("DELETE FROM reactions WHERE message_id=?", (msg_id,))
+        c.execute("DELETE FROM stars WHERE message_id=?", (msg_id,))
+    return await push_update(conv_id, msg_id)
 
 
 class PinIn(BaseModel):
@@ -827,7 +927,7 @@ def list_media(conv_id: str, user: dict = Depends(current_user)):
     if not conv_for(conv_id, user["id"]):
         raise HTTPException(404, "Chat not found")
     with db() as c:
-        rows = c.execute(MSG_SELECT + " WHERE m.conv_id=? AND m.file_id IS NOT NULL ORDER BY m.id DESC LIMIT 500", (conv_id,)).fetchall()
+        rows = c.execute(MSG_SELECT + " WHERE m.conv_id=? AND m.file_id IS NOT NULL AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT 500", (conv_id,)).fetchall()
         out = []
         for r in rows:
             m = message_out(r)
@@ -871,7 +971,7 @@ def search_messages(q: str = "", conv_id: Optional[str] = None, user: dict = Dep
         return []
     like = f"%{q}%"
     sql = MSG_SELECT + """ JOIN conv_members cm ON cm.conv_id = m.conv_id AND cm.user_id = ?
-          WHERE m.kind != 'system' AND (m.text ILIKE ? OR f.name ILIKE ?)"""
+          WHERE m.kind != 'system' AND m.deleted_at IS NULL AND (m.text ILIKE ? OR f.name ILIKE ?)"""
     args: list = [user["id"], like, like]
     if conv_id:
         sql += " AND m.conv_id=?"

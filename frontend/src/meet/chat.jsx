@@ -35,6 +35,9 @@ export function ChatProvider({ children }) {
         setConvs((cs) => cs.map((c) => (c.id === m.conversation.id ? { ...m.conversation, unread: c.unread } : c)))
       } else if (m.type === 'removed_from') {
         setConvs((cs) => cs.filter((c) => c.id !== m.conv_id))
+      } else if (m.type === 'read') {
+        setConvs((cs) => cs.map((c) => (c.id === m.conv_id && c.last && c.last.sender_id === user.id && m.message_id >= c.last.id && c.kind !== 'group'
+          ? { ...c, last: { ...c.last, seen: true } } : c)))
       } else if (m.type === 'pin') {
         setConvs((cs) => cs.map((c) => (c.id === m.message.conv_id ? { ...c, pinned: m.count } : c)))
       } else if (m.type === 'presence') {

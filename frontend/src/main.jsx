@@ -8,6 +8,7 @@ import './meet.css'
 import './calendar.css'
 import './doodles.css'
 import './mobile.css'
+import './chat.css'
 
 // Dark is the only theme. Drop the old appearance preference.
 try { localStorage.removeItem('theme') } catch {}

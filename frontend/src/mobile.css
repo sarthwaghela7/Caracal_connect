@@ -44,11 +44,6 @@ button, a, input, textarea, select { touch-action: manipulation; }
   .drawer { z-index: 40; }
   .file-card, .invite { min-width: 0; }
   /* message actions: hidden until you tap a message (no hover on touch) */
-  .msg-actions { display: none; opacity: 1; position: absolute; top: -34px; z-index: 3; box-shadow: var(--shadow); }
-  .msg-row:not(.mine) .msg-actions { left: 40px; } .msg-row.mine .msg-actions { right: 8px; order: 0; }
-  .msg-row.actions-open .msg-actions { display: flex; }
-  .msg-row.actions-open .bubble { box-shadow: 0 0 0 2px var(--accent-soft), 0 0 0 3px var(--accent); }
-  .msg-actions button { width: 38px; height: 36px; }
 
   /* ---------- sheets, modals, popovers ---------- */
   .modal-bg { align-items: end; padding: 0; }
