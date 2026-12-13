@@ -66,10 +66,10 @@ function RemoteAudio({ stream, sinkId }) {
   return <audio ref={ref} autoPlay playsInline />
 }
 
-function Preview({ stream }) {
+function Preview({ stream, mirror = true }) {
   const ref = useRef(null)
   useEffect(() => { if (ref.current) ref.current.srcObject = stream || null }, [stream])
-  return <video ref={ref} autoPlay playsInline muted className="mirror" />
+  return <video ref={ref} autoPlay playsInline muted className={mirror ? 'mirror' : ''} />
 }
 
 /** Mic button with a live input-level ring (isolated so the meter doesn't re-render the room). */
@@ -129,6 +129,7 @@ export default function Room() {
   const [toasts, setToasts] = useState([])
   const [readyCard, setReadyCard] = useState(true)
   const [lastSpeaker, setLastSpeaker] = useState(null)
+  const [chatPops, setChatPops] = useState([])
 
   // ---------- refs ----------
   const ws = useRef(null)
@@ -179,8 +180,8 @@ export default function Room() {
     const count = Object.keys(pcs.current).length
     const cap = bitrateFor(count, !!screenTrack.current)
     for (const { pc } of Object.values(pcs.current)) {
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video')
-      if (!sender) continue
+      const sender = senderFor(pc, 'video')
+      if (!sender?.track) continue
       const params = sender.getParameters()
       if (!params.encodings?.length) params.encodings = [{}]
       if (params.encodings[0].maxBitrate === cap) continue
@@ -373,6 +374,11 @@ export default function Room() {
       case 'chat':
         setMessages((s) => [...s, m])
         if (panelRef.current !== 'chat') setUnread((n) => n + 1)
+        if (m.from !== user.id && panelRef.current !== 'chat') {
+          const id = Math.random()
+          setChatPops((l) => [...l.slice(-2), { id, name: m.name, text: m.text }])
+          setTimeout(() => setChatPops((l) => l.filter((x) => x.id !== id)), 8000)
+        }
         break
     }
   }
@@ -449,10 +455,11 @@ export default function Room() {
     if (!media.toggle('audio', on)) return toast('No microphone available')
     send({ type: 'state', audio: on })
   }
-  const setCam = (on) => {
-    if (!media.toggle('video', on)) return toast('No camera available')
+  const setCam = async (on) => {
+    if (!(await media.toggle('video', on))) return toast('No camera available')
     send({ type: 'state', video: on })
   }
+  const flipCam = async () => { await media.flip(); send({ type: 'state', video: true }) }
   actions.current.forceMute = () => { if (media.streamRef.current.getAudioTracks()[0]?.enabled) { setMic(false); toast('The host muted you') } }
   actions.current.hand = hand
   const toggleHand = () => { setHand(!hand); send({ type: 'state', hand: !hand }) }
@@ -463,13 +470,12 @@ export default function Room() {
     screenTrack.current?.stop()
     screenTrack.current = null
     const cam = media.streamRef.current.getVideoTracks()[0]
-    if (cam) replaceVideo(cam)
+    replaceVideo(cam || null)
     setScreen(false); send({ type: 'state', screen: false })
     applyBitrate()
   }
   const toggleScreen = async () => {
     if (screen) return stopScreen()
-    if (!media.streamRef.current.getVideoTracks().length) return toast('Allow camera access to present your screen')
     try {
       const track = (await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } } })).getVideoTracks()[0]
       track.contentHint = 'detail' // favour sharp text over smooth motion
@@ -485,7 +491,7 @@ export default function Room() {
     await navigator.clipboard.writeText(`${location.origin}/room/${code}`)
     setCopied(true); setTimeout(() => setCopied(false), 1500)
   }
-  const openPanel = (p) => { setPanel((cur) => (cur === p ? null : p)); if (p === 'chat') setUnread(0) }
+  const openPanel = (p) => { setPanel((cur) => (cur === p ? null : p)); if (p === 'chat') { setUnread(0); setChatPops([]) } }
   const sendChat = (e) => { e.preventDefault(); if (draft.trim()) { send({ type: 'chat', text: draft }); setDraft('') } }
   const togglePin = (id) => setPinned(pinned === id ? null : id)
   const pickLayout = (l) => { setLayout(l); localStorage.setItem('layout', l); setMenu(null) }
@@ -511,7 +517,7 @@ export default function Room() {
 
   // ---------- participants & layout ----------
   const screenStream = useMemo(() => (screen && screenTrack.current ? new MediaStream([screenTrack.current]) : null), [screen])
-  const me = { id: user.id, name: user.name, audio: media.audio, video: media.video, screen, hand, stream: screen ? screenStream : media.stream }
+  const me = { rear: media.facing === 'environment', id: user.id, name: user.name, audio: media.audio, video: media.video, screen, hand, stream: screen ? screenStream : media.stream }
   const others = Object.values(peers)
   const everyone = [me, ...others]
 
@@ -553,6 +559,7 @@ export default function Room() {
   const tileProps = (p, extra = {}) => ({
     key: p.id, p, local: p.id === user.id, speaking: speaking.has(p.id), pinned: pin === p.id, isHost,
     quality: p.quality, conn: p.conn,
+    onFlip: p.id === user.id && media.canFlip && media.video && !screen ? flipCam : null,
     onPin: () => togglePin(p.id), onMute: () => send({ type: 'mute', id: p.id }), onRemove: () => removePeer(p),
     ...extra,
   })
@@ -592,13 +599,14 @@ export default function Room() {
         <header className="topbar"><Logo /></header>
         <div className="prejoin">
           <div className="prejoin-video">
-            {media.stream && media.video ? <Preview stream={media.stream} /> : (
+            {media.stream && media.video ? <Preview stream={media.stream} mirror={media.facing === 'user'} /> : (
               <div className="prejoin-off"><Avatar id={user.id} name={user.name} size="lg" /><span>{media.stream ? 'Camera is off' : 'Starting camera…'}</span></div>
             )}
+            {media.canFlip && media.video && <button className="tile-flip" onClick={media.flip} title="Switch camera"><span className="msym">flip_camera_android</span></button>}
             <div className="prejoin-name">{user.name}</div>
             <div className="prejoin-ctl">
               <MicButton stream={media.stream} on={media.audio} onClick={() => media.toggle('audio', !media.audio)} />
-              <button className={`cb ${media.video ? '' : 'off'}`} onClick={() => media.toggle('video', !media.video)} data-tip={media.video ? 'Turn off camera' : 'Turn on camera'}>
+              <button className={`cb ${media.video ? '' : 'off'}`} onClick={() => setCam(!media.video)} data-tip={media.video ? 'Turn off camera' : 'Turn on camera'}>
                 {media.video ? <Video size={20} /> : <VideoOff size={20} />}
               </button>
               <button className="cb" onClick={() => setModal('settings')} data-tip="Audio & video settings"><Cog size={20} /></button>
@@ -815,6 +823,15 @@ export default function Room() {
           )}
           {toasts.map((t) => <div key={t.id} className="toast">{t.text}</div>)}
         </div>
+        {panel !== 'chat' && chatPops.length > 0 && (
+            <div className="chat-pops">
+              {chatPops.map((c) => (
+                <button key={c.id} className="chat-pop" onClick={() => openPanel('chat')}>
+                  <b>{c.name}</b><span>{c.text}</span>
+                </button>
+              ))}
+            </div>
+          )}
       </div>
 
       <footer className="bar">

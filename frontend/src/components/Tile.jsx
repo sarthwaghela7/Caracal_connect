@@ -9,7 +9,7 @@ export function Avatar({ id, name, size = 'sm' }) {
   return <span className={`avatar ${size}`} style={{ background: colorFor(id) }}>{(name || '?')[0].toUpperCase()}</span>
 }
 
-export default function Tile({ p, local, speaking, pinned, isHost, quality, conn, onPin, onMute, onRemove, style, className = '' }) {
+export default function Tile({ p, local, speaking, pinned, isHost, quality, conn, onFlip, onPin, onMute, onRemove, style, className = '' }) {
   const ref = useRef(null)
   const root = useRef(null)
   useEffect(() => {
@@ -24,8 +24,9 @@ export default function Tile({ p, local, speaking, pinned, isHost, quality, conn
     <div ref={root} className={`tile ${speaking && p.audio ? 'speaking' : ''} ${className}`} style={style} onDoubleClick={fullscreen}>
       {/* Always muted: remote audio plays through dedicated <audio> elements. */}
       <video ref={ref} autoPlay playsInline muted
-        className={`${local && !p.screen ? 'mirror' : ''} ${p.screen ? 'contain' : ''} ${showVideo ? '' : 'hidden'}`} />
+        className={`${local && !p.screen && !p.rear ? 'mirror' : ''} ${p.screen ? 'contain' : ''} ${showVideo ? '' : 'hidden'}`} />
       {!showVideo && <div className="tile-avatar"><Avatar id={p.id} name={p.name} size="lg" /></div>}
+      {onFlip && <button className="tile-flip" onClick={(e) => { e.stopPropagation(); onFlip() }} onDoubleClick={(e) => e.stopPropagation()} title="Switch camera"><span className="msym">flip_camera_android</span></button>}
       {status && <div className="tile-status"><span className="spinner sm" /> {status}</div>}
 
       <div className="tile-badges">

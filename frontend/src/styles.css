@@ -1452,3 +1452,19 @@ button.tile-action, .tile-head { gap: .75rem; padding: .8rem .95rem; }
   .bar-center .pop-wrap .pop { position: fixed; left: 12px; right: 12px; bottom: calc(76px + env(safe-area-inset-bottom)); top: auto; width: auto; transform: none; z-index: 70; }
   .bar-center .pop-wrap .pop-bg { z-index: 69; }
 }
+
+/* switch front/rear camera, on my own video */
+.tile-flip { position: absolute; right: 10px; bottom: 10px; z-index: 3; width: 38px; height: 38px; border-radius: 50%; border: 0; display: grid; place-items: center;
+  background: rgba(20,17,14,.6); color: #fff; cursor: pointer; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+.tile-flip:hover { background: rgba(20,17,14,.8); }
+.tile-flip .msym { font-size: 22px; width: 22px; height: 22px; }
+.tile.pip-self .tile-flip, .tile.strip .tile-flip { width: 30px; height: 30px; right: 6px; bottom: 6px; }
+.prejoin-video { position: relative; }
+.prejoin-video .tile-flip { top: 12px; bottom: auto; right: 12px; }
+
+/* incoming chat pop-ups (like Google Meet) */
+.chat-pops { position: absolute; left: 14px; bottom: 14px; z-index: 12; display: grid; gap: 8px; max-width: min(340px, calc(100% - 28px)); }
+.chat-pop { display: grid; gap: 2px; text-align: left; padding: .6rem .9rem; border-radius: 14px; border: 0; cursor: pointer; background: rgba(32,28,24,.92); color: #fff;
+  box-shadow: var(--shadow); animation: pop .18s ease-out; }
+.chat-pop b { font-size: .78rem; font-weight: 600; opacity: .75; }
+.chat-pop span { font-size: .9rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; word-break: break-word; }
