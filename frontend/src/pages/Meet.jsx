@@ -56,13 +56,13 @@ export function MeetingRow({ m, onEdit, onRemove }) {
       <div className="grow ellipsis">
         <b className="ellipsis">{m.title}</b>
         <div className="muted small ellipsis">
-          {m.participants ? <span className="in-call">{m.participants} in call · </span> : null}{m.code}{m.notes ? ` · ${m.notes}` : ''}
+          {m.guest ? <span className="in-call">Live · you left · </span> : null}{m.participants ? <span className="in-call">{m.participants} in call · </span> : null}{m.code}{m.notes ? ` · ${m.notes}` : ''}
         </div>
       </div>
       <button className="icon-btn" title="Copy link" onClick={copy}>{copied ? <Check size={17} /> : <Copy size={17} />}</button>
-      {onEdit && scheduled && <button className="icon-btn" title="Edit" onClick={() => onEdit(m)}><Pencil size={17} /></button>}
-      {onRemove && <button className="icon-btn" title="Remove meeting" onClick={() => onRemove(m.code)}><X size={17} /></button>}
-      <button className={`btn small ${m.participants || soon ? 'primary' : ''}`} onClick={() => nav(`/room/${m.code}`)}>{m.participants ? 'Join now' : 'Join'}</button>
+      {onEdit && scheduled && !m.guest && <button className="icon-btn" title="Edit" onClick={() => onEdit(m)}><Pencil size={17} /></button>}
+      {onRemove && !m.guest && <button className="icon-btn" title="Remove meeting" onClick={() => onRemove(m.code)}><X size={17} /></button>}
+      <button className={`btn small ${m.participants || soon ? 'primary' : ''}`} onClick={() => nav(`/room/${m.code}`)}>{m.guest ? 'Join again' : m.participants ? 'Join now' : 'Join'}</button>
     </div>
   )
 }
@@ -184,7 +184,7 @@ export default function Meet() {
   const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now).sort((a, b) => a.starts_at - b.starts_at)[0]
   const todayCount = onDay(rooms, today).filter((r) => roomEnd(r) > now).length
   // every meeting that belongs to today: scheduled ones plus instant rooms started today
-  const todayAll = rooms.filter((r) => sameDay(roomStart(r), today)).length
+  const todayAll = rooms.filter((r) => !r.guest && sameDay(roomStart(r), today)).length
 
   const week = Array.from({ length: 7 }, (_, i) => addDays(today, i))
   const weekCount = week.reduce((n, d) => n + onDay(rooms, d).length, 0)
@@ -221,7 +221,7 @@ export default function Meet() {
             <b className="up-title ellipsis">{focus.title}</b>
             <span className="muted small">{focus.starts_at ? `${roomStart(focus).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })} · ${fmtTime(roomStart(focus))} – ${fmtTime(roomEnd(focus))}` : focus.code}</span>
             <div className="up-actions">
-              <button className="btn primary small" onClick={() => nav(`/room/${focus.code}`)}><Video size={16} /> Join</button>
+              <button className="btn primary small" onClick={() => nav(`/room/${focus.code}`)}><Video size={16} /> {focus.guest ? 'Join again' : 'Join'}</button>
               <button className="btn small" onClick={() => copy(focus.code)}>{copied === focus.code ? <Check size={16} /> : <Copy size={16} />} Copy link</button>
             </div>
           </> : <>

@@ -1006,7 +1006,16 @@ def my_rooms(user: dict = Depends(current_user)):
             f"SELECT {ROOM_COLS} FROM rooms WHERE host_id=? ORDER BY COALESCE(starts_at, created_at) DESC LIMIT 500",
             (user["id"],),
         ).fetchall()
-    return [room_out(r) for r in rows]
+        out = [room_out(r) for r in rows]
+        # live meetings I was admitted to (as a guest) so I can "Join again" after leaving
+        mine = {r["code"] for r in rows}
+        for code, st in list(hub.rooms.items()):
+            if code in mine or user["id"] not in st.admitted or not st.peers:
+                continue
+            row = c.execute(f"SELECT {ROOM_COLS} FROM rooms WHERE code=?", (code,)).fetchone()
+            if row:
+                out.insert(0, {**room_out(row), "guest": True})
+    return out
 
 
 # ---------- signaling ----------
