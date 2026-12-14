@@ -134,7 +134,9 @@ a.btn { text-decoration: none; }
 .tile.more:hover { background: #474a4d; }
 .more-avatars .avatar { border-color: var(--stage); }
 .mode-pip .pip-self { border: 0; border-radius: 8px; box-shadow: 0 4px 12px rgba(0,0,0,.5); }
-.ready-card { background: #2d2e31; border: 0; border-radius: 8px; box-shadow: 0 4px 8px 3px rgba(0,0,0,.15); padding: 1.25rem; }
+.ready-card { background: #2d2e31; border: 0; border-radius: 8px; box-shadow: 0 4px 8px 3px rgba(0,0,0,.3), 0 1px 3px rgba(0,0,0,.4); padding: 1.25rem; }
+.ready-card .linkbox { padding: .3rem .3rem .3rem .9rem; }
+.ready-card .linkbox .btn { gap: .35rem; }
 .ready-card h3 { font-size: 1.125rem; font-weight: 400; }
 
 /* control bar */

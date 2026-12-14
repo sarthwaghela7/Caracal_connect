@@ -55,8 +55,8 @@ button, a, input, textarea, select { touch-action: manipulation; }
   .btn { min-height: 44px; } .btn.small { min-height: 38px; }
   .icon-btn { width: 40px; height: 40px; }
   .toasts { top: calc(12px + env(safe-area-inset-top)); }
-  .ready-card { left: 10px; right: 10px; bottom: 10px; width: auto; }
-  .menu-pop { left: 0; right: auto; transform: none; min-width: min(280px, 86vw); }
+  .ready-card { left: 10px; right: 10px; bottom: 10px; width: auto; max-height: calc(100% - 20px); padding: 1rem; }
+  .menu-pop { left: 0; right: 0; transform: none; min-width: 0; } /* matches the full-width New meeting button */
 
   /* ---------- meeting room ---------- */
   .room .bar, .bar { padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); flex-wrap: wrap; row-gap: 4px; }

@@ -608,6 +608,16 @@ export default function Room() {
                     <span>{overflow + 1} others</span>
                   </button>
                 )}
+                {everyone.length === 1 && readyCard && (
+                  <div className="card ready-card" role="dialog" aria-label="Your meeting’s ready">
+                    <div className="row between"><h3>Your meeting’s ready</h3>
+                      <button className="icon-btn" aria-label="Close" onClick={() => setReadyCard(false)}><X size={18} /></button></div>
+                    <p className="muted small">Share this link with people you want in the meeting.</p>
+                    <div className="linkbox"><span className="ellipsis">{location.host}/room/{code}</span>
+                      <button className="btn small primary" onClick={copyLink}>{copied ? <><Check size={16} /> Copied</> : <><Copy size={16} /> Copy</>}</button></div>
+                    {isHost && waitingRoom && <p className="muted small">People using this link will need your permission to join.</p>}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -622,16 +632,6 @@ export default function Room() {
 
           {selfFloat && <FloatSelf id={user.id} name={user.name}><Tile {...tileProps(me, { className: 'fill pip-self' })} /></FloatSelf>}
 
-          {everyone.length === 1 && readyCard && (
-            <div className="card ready-card">
-              <div className="row between"><h3>Your meeting’s ready</h3>
-                <button className="icon-btn" onClick={() => setReadyCard(false)}><X size={18} /></button></div>
-              <p className="muted small">Share this link with people you want in the meeting.</p>
-              <div className="linkbox"><span className="ellipsis">{location.host}/room/{code}</span>
-                <button className="btn small primary" onClick={copyLink}>{copied ? <Check size={14} /> : <Copy size={14} />}</button></div>
-              {isHost && waitingRoom && <p className="muted small">People using this link will need your permission to join.</p>}
-            </div>
-          )}
         </div>
 
         {panel && (

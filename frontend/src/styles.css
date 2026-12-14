@@ -115,7 +115,7 @@ label { display: grid; gap: .4rem; font-size: .88rem; font-weight: 500; color: v
 .action-card { width: min(480px, 100%); margin: .5rem auto 0; text-align: left; animation: pop .15s ease-out; }
 .recent { gap: .4rem; }
 .recent-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .8rem 0; border-top: 1px solid var(--border); }
-.modal-bg { position: fixed; inset: 0; background: rgba(25, 20, 12, .35); backdrop-filter: blur(3px); display: grid; place-items: center; padding: 1rem; z-index: 30; }
+.modal-bg { position: fixed; inset: 0; background: rgba(25, 20, 12, .35); backdrop-filter: blur(3px); display: grid; place-items: center; padding: 1rem; z-index: 90; }
 .modal { width: min(500px, 100%); animation: pop .15s ease-out; }
 .linkbox { display: flex; align-items: center; gap: .6rem; background: var(--surface-2); border-radius: 12px; padding: .45rem .45rem .45rem .9rem; }
 .linkbox span { flex: 1; min-width: 0; font-size: .92rem; }
@@ -150,7 +150,7 @@ label { display: grid; gap: .4rem; font-size: .88rem; font-weight: 500; color: v
 .tile.strip .tile-actions button { width: 30px; height: 30px; }
 
 .tiled-area { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; overflow: hidden; }
-.tiled { display: flex; flex-wrap: wrap; justify-content: center; align-content: center; }
+.tiled { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-content: center; }
 .tile.more { cursor: pointer; display: grid; place-content: center; justify-items: center; gap: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--border); }
 .tile.more:hover { background: var(--surface-2); }
 .more-avatars { display: flex; } .more-avatars .avatar { margin-left: -8px; border: 2px solid var(--surface); }
@@ -159,7 +159,8 @@ label { display: grid; gap: .4rem; font-size: .88rem; font-weight: 500; color: v
 .main-area { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .filmstrip { width: clamp(180px, 20%, 260px); display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
 .tile.strip { width: 100%; aspect-ratio: 16/9; flex-shrink: 0; }
-.ready-card { position: absolute; left: 16px; bottom: 16px; width: min(380px, calc(100% - 32px)); z-index: 3; grid-template-columns: minmax(0, 1fr); }
+/* anchored to the tile grid (one tile when it shows), so it never hangs off the video */
+.ready-card { position: absolute; left: 16px; bottom: 16px; width: min(380px, calc(100% - 32px)); max-height: calc(100% - 32px); overflow-y: auto; z-index: 9; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
 .ready-card .linkbox { min-width: 0; }
 .ready-card .linkbox .btn { flex-shrink: 0; }
 
@@ -945,6 +946,7 @@ h2 { font-weight: 700; }
 .pick-btn:disabled { opacity: .55; cursor: default; }
 .pick-pop > button { white-space: normal; line-height: 1.35; }
 .modal .pick-pop { max-height: 220px; }
+.modal .pick-pop.cal-pop { max-height: none; overflow: visible; } /* show the whole month, never scroll it */
 
 /* Dropdown button v2: filled, compact, chevron chip */
 .pick-btn { background: var(--fill-1); border: 1px solid transparent; padding: .55rem .5rem .55rem .85rem; border-radius: 14px; font-weight: 500; min-height: 44px; }
@@ -1056,7 +1058,7 @@ h2 { font-weight: 700; }
 .chat-pop span { font-size: .9rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; word-break: break-word; }
 
 /* schedule dialog: the Schedule / Save button must always be reachable */
-.sched-actions { position: sticky; bottom: -1px; background: var(--surface); padding: .7rem 0 .2rem; margin-top: .2rem; z-index: 5; }
+.sched-actions { position: sticky; bottom: -1px; background: inherit; padding: .7rem 0 .2rem; margin-top: .2rem; z-index: 5; }
 @media (max-height: 820px) { .sched-modal { max-height: calc(100dvh - 1.5rem); overflow-y: auto !important; } }
 .app-toast { position: fixed; left: 50%; top: 22px; transform: translateX(-50%); z-index: 200; background: var(--toast, #3c4043); color: #fff; padding: .7rem 1.2rem;
   border-radius: 999px; font-weight: 500; font-size: .92rem; box-shadow: var(--shadow); animation: pop .18s ease-out; max-width: calc(100vw - 32px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: opacity .35s; }

@@ -158,4 +158,5 @@
   .cl-wev.short span { display: none; }
   .cl-side { padding: .9rem; }
   .sched-grid { grid-template-columns: 1fr 1fr; }
+  .sched-grid > :last-child { grid-column: 1 / -1; }
 }
