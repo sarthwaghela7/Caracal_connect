@@ -37,7 +37,7 @@ What runs (`docker-compose.yml`):
 Everything runs on **one domain**. The browser loads the app from `https://DOMAIN` and connects to video at `wss://DOMAIN/rtc`. TURN/TLS reuses the same certificate.
 
 1. **Domain (optional)**: no domain is needed. Without one, setup uses a free hostname built from your server's IP via [sslip.io](https://sslip.io), e.g. `203-0-113-5.sslip.io`, and gets a real HTTPS certificate for it. Camera and mic only work over HTTPS, so plain `http://IP` would not work. To use your own domain, point an `A` record at the VPS and pass `DOMAIN=...`.
-2. **If your provider has its own firewall/security group**, open: TCP `80, 443, 7881, 5349`; UDP `443, 3478, 50000-60000`. (`setup.sh` opens the same ports in `ufw` on the server.)
+2. **If your provider has its own firewall/security group**, open: TCP `80, 443, 7881, 5349`; UDP `443, 3478, 30000-40000, 50000-60000`. (`setup.sh` opens the same ports in `ufw` on the server.)
 3. On the VPS (Ubuntu/Debian):
    ```bash
    git clone <this repo> connect && cd connect

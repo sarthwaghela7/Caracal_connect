@@ -35,6 +35,7 @@ if command -v ufw >/dev/null || apt-get install -y ufw; then
   ufw allow 3478/udp        # STUN/TURN
   ufw allow 5349/tcp        # TURN over TLS
   ufw allow 50000:60000/udp # WebRTC media
+  ufw allow 30000:40000/udp # TURN relay
   ufw --force enable
 fi
 
