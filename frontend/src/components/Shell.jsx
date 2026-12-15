@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { NavLink, Outlet, useMatch } from 'react-router-dom'
-import { Calendar, LogOut, MessageSquare, Users, Video } from '../icons.jsx'
+import { Calendar, LogOut, MessageSquare, Tracker, Users, Video } from '../icons.jsx'
 import { useAuth } from '../App.jsx'
 import { useChat } from '../meet/chat.jsx'
 import { Avatar } from './Tile.jsx'
@@ -63,6 +63,7 @@ export default function Shell() {
         <Tab to="/calendar" icon={Calendar} label="Calendar" collapsed={collapsed} />
         <Tab to="/chats" icon={MessageSquare} label="Chats" badge={unreadDm} collapsed={collapsed} />
         <Tab to="/groups" icon={Users} label="Groups" badge={unreadGroups} collapsed={collapsed} />
+        <Tab to="/trackers" icon={Tracker} label="Trackers" collapsed={collapsed} />
         <div className="rail-spacer" />
         <Profile collapsed={collapsed} />
       </nav>

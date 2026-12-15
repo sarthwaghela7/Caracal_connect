@@ -6,6 +6,8 @@ import Chats from './pages/Chats.jsx'
 import Meet from './pages/Meet.jsx'
 import Calendar from './pages/Calendar.jsx'
 import Room from './pages/Room.jsx'
+import Trackers from './pages/Trackers.jsx'
+import Tracker from './pages/Tracker.jsx'
 import Shell from './components/Shell.jsx'
 import { ChatProvider } from './meet/chat.jsx'
 
@@ -57,6 +59,8 @@ export default function App() {
           <Route path="/groups/:id" element={<Chats key="group" kind="group" />} />
           <Route path="/meet" element={<Meet />} />
           <Route path="/calendar" element={<Calendar />} />
+          <Route path="/trackers" element={<Trackers />} />
+          <Route path="/trackers/:id" element={<Tracker />} />
         </Route>
         <Route path="/room/:code" element={<Protected allowGuest><Room /></Protected>} />
         <Route path="*" element={<Navigate to="/meet" replace />} />

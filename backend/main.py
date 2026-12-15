@@ -6,6 +6,9 @@
 - Files live on local disk (CONNECT_UPLOADS) and are served only to conversation members.
 """
 import asyncio
+import csv
+import io
+import json
 import hashlib
 import hmac
 import mimetypes
@@ -17,7 +20,7 @@ import string
 import time
 from contextlib import contextmanager
 from urllib.parse import quote
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -170,6 +173,30 @@ SCHEMA = [
         user_id TEXT NOT NULL REFERENCES users(id),
         created_at REAL NOT NULL,
         PRIMARY KEY (message_id, user_id))""",
+]
+SCHEMA += [
+    """CREATE TABLE IF NOT EXISTS trackers (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        owner_id TEXT NOT NULL REFERENCES users(id),
+        columns TEXT NOT NULL DEFAULT '[]',   -- JSON list of column definitions
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS tracker_members (
+        tracker_id TEXT NOT NULL REFERENCES trackers(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        role TEXT NOT NULL,                   -- owner | edit | view
+        added_at REAL NOT NULL,
+        PRIMARY KEY (tracker_id, user_id))""",
+    "CREATE INDEX IF NOT EXISTS idx_tmembers_user ON tracker_members(user_id)",
+    """CREATE TABLE IF NOT EXISTS tracker_rows (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tracker_id TEXT NOT NULL REFERENCES trackers(id) ON DELETE CASCADE,
+        pos REAL NOT NULL,
+        cells TEXT NOT NULL DEFAULT '{}',     -- JSON object: column id -> value
+        updated_at REAL NOT NULL,
+        updated_by TEXT)""",
+    "CREATE INDEX IF NOT EXISTS idx_trows ON tracker_rows(tracker_id, pos)",
 ]
 # Columns added after the first release; older database files get them on boot.
 MIGRATIONS = {"messages": [("reply_to", "INTEGER"), ("edited_at", "REAL"), ("deleted_at", "REAL")]}
@@ -1100,6 +1127,490 @@ def my_rooms(user: dict = Depends(current_user)):
             guest.append({**d, "guest": True, "created_at": joined or d["created_at"]})
         out = guest + out
     return out
+
+
+# ---------- trackers (shared tables) ----------
+COL_TYPES = {"text", "number", "date", "dropdown", "checkbox", "link"}
+OPTION_COLORS = ["grey", "yellow", "orange", "red", "pink", "purple", "blue", "teal", "green"]
+ID_RE = re.compile(r"^[a-z0-9]{1,16}$")
+MAX_COLUMNS, MAX_ROWS, MAX_CELL = 100, 5000, 5000
+ROLE_RANK = {"view": 0, "edit": 1, "owner": 2}
+
+
+def short_id() -> str:
+    return secrets.token_hex(4)
+
+
+def clean_columns(cols: Any) -> List[dict]:
+    """Validate a column list from the client; ids are kept so cell values stay attached."""
+    if not isinstance(cols, list) or not cols:
+        raise HTTPException(400, "A tracker needs at least one column")
+    if len(cols) > MAX_COLUMNS:
+        raise HTTPException(400, f"At most {MAX_COLUMNS} columns")
+    out, seen = [], set()
+    for c in cols:
+        if not isinstance(c, dict):
+            raise HTTPException(400, "Bad column")
+        cid = str(c.get("id") or short_id())
+        if not ID_RE.match(cid) or cid in seen:
+            cid = short_id()
+        seen.add(cid)
+        typ = c.get("type") if c.get("type") in COL_TYPES else "text"
+        col = {"id": cid, "name": (str(c.get("name") or "").strip() or "Untitled")[:80], "type": typ,
+               "width": max(70, min(800, int(c.get("width") or 180)))}
+        if typ == "dropdown":
+            opts, oseen = [], set()
+            for o in (c.get("options") or [])[:60]:
+                if not isinstance(o, dict) or not str(o.get("label") or "").strip():
+                    continue
+                oid = str(o.get("id") or short_id())
+                if not ID_RE.match(oid) or oid in oseen:
+                    oid = short_id()
+                oseen.add(oid)
+                opts.append({"id": oid, "label": str(o["label"]).strip()[:60],
+                             "color": o.get("color") if o.get("color") in OPTION_COLORS else "grey"})
+            col["options"] = opts
+        out.append(col)
+    return out
+
+
+def clean_value(v: Any) -> Any:
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v if v == v and abs(v) < 1e15 else None  # no NaN / huge numbers
+    return str(v)[:MAX_CELL]
+
+
+def default_columns() -> List[dict]:
+    return clean_columns([
+        {"name": "Task", "type": "text", "width": 260},
+        {"name": "Status", "type": "dropdown", "width": 160, "options": [
+            {"label": "Not started", "color": "grey"}, {"label": "In progress", "color": "blue"},
+            {"label": "Blocked", "color": "red"}, {"label": "Done", "color": "green"}]},
+        {"name": "Owner", "type": "text", "width": 180},
+        {"name": "Due date", "type": "date", "width": 150},
+        {"name": "Done", "type": "checkbox", "width": 100},
+        {"name": "Notes", "type": "text", "width": 280},
+    ])
+
+
+def row_out(r) -> dict:
+    return {"id": r["id"], "pos": r["pos"], "cells": json.loads(r["cells"] or "{}"),
+            "updated_at": r["updated_at"], "updated_by": r["updated_by"]}
+
+
+def tracker_access(tid: str, user: dict, need: str = "view"):
+    """The tracker row plus the caller's role; 404 for non-members, 403 if the role is too low."""
+    no_guests(user)
+    with db() as c:
+        t = c.execute("""SELECT t.*, m.role FROM trackers t JOIN tracker_members m ON m.tracker_id=t.id
+                         WHERE t.id=? AND m.user_id=?""", (tid, user["id"])).fetchone()
+    if not t:
+        raise HTTPException(404, "Tracker not found")
+    if ROLE_RANK[t["role"]] < ROLE_RANK[need]:
+        raise HTTPException(403, "Only the owner can do that" if need == "owner" else "You have view-only access")
+    return t
+
+
+def tracker_member_ids(tid: str) -> List[str]:
+    with db() as c:
+        return [r[0] for r in c.execute("SELECT user_id FROM tracker_members WHERE tracker_id=?", (tid,))]
+
+
+def tracker_members(c, tid: str) -> List[dict]:
+    rows = c.execute("""SELECT u.id, u.name, u.email, m.role FROM tracker_members m JOIN users u ON u.id=m.user_id
+                        WHERE m.tracker_id=? ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'edit' THEN 1 ELSE 2 END, u.name""",
+                     (tid,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def touch(c, tid: str) -> float:
+    now = time.time()
+    c.execute("UPDATE trackers SET updated_at=? WHERE id=?", (now, tid))
+    return now
+
+
+async def tracker_push(tid: str, msg: dict, uids: Optional[List[str]] = None) -> None:
+    await users_hub.push_many(uids if uids is not None else tracker_member_ids(tid), {**msg, "tracker_id": tid})
+
+
+def create_tracker_rows(c, tid: str, uid: str, title: str, columns: List[dict], rows: List[dict]) -> None:
+    now = time.time()
+    c.execute("INSERT INTO trackers VALUES (?,?,?,?,?,?)", (tid, title, uid, json.dumps(columns), now, now))
+    c.execute("INSERT INTO tracker_members VALUES (?,?,?,?)", (tid, uid, "owner", now))
+    c.executemany("INSERT INTO tracker_rows (tracker_id, pos, cells, updated_at, updated_by) VALUES (?,?,?,?,?)",
+                  [(tid, float(i + 1), json.dumps(cells), now, uid) for i, cells in enumerate(rows)])
+
+
+class TrackerIn(BaseModel):
+    title: str = ""
+
+
+@app.get("/api/trackers")
+def list_trackers(user: dict = Depends(current_user)):
+    no_guests(user)
+    with db() as c:
+        rows = c.execute(
+            """SELECT t.id, t.title, t.owner_id, t.created_at, t.updated_at, m.role, u.name AS owner_name,
+                      (SELECT COUNT(*) FROM tracker_rows r WHERE r.tracker_id=t.id) AS row_count,
+                      (SELECT COUNT(*) FROM tracker_members x WHERE x.tracker_id=t.id) AS member_count
+               FROM tracker_members m JOIN trackers t ON t.id=m.tracker_id JOIN users u ON u.id=t.owner_id
+               WHERE m.user_id=? ORDER BY t.updated_at DESC""", (user["id"],)).fetchall()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/trackers")
+async def create_tracker(body: TrackerIn, user: dict = Depends(current_user)):
+    no_guests(user)
+    tid = secrets.token_hex(8)
+    with db() as c:
+        create_tracker_rows(c, tid, user["id"], body.title.strip()[:120] or "Untitled tracker", default_columns(), [{} for _ in range(5)])
+    return {"id": tid}
+
+
+# --- import ---
+def _sheet_rows(filename: str, data: bytes) -> List[list]:
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext in ("csv", "tsv", "txt"):
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = data.decode("latin-1")
+        dialect = "excel-tab" if ext == "tsv" else csv.Sniffer().sniff(text[:4096], delimiters=",;\t") if text.strip() else "excel"
+        return [list(r) for r in csv.reader(io.StringIO(text), dialect)]
+    if ext in ("xlsx", "xlsm"):
+        import openpyxl  # imported lazily: only needed for imports/exports
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        except Exception:
+            raise HTTPException(400, "Couldn't read that Excel file")
+        try:
+            return [list(r) for _, r in zip(range(MAX_ROWS + 50), wb.active.iter_rows(values_only=True))]
+        finally:
+            wb.close()
+    if ext == "xls":
+        raise HTTPException(400, "Old .xls files aren't supported. Save it as .xlsx in Excel and upload again.")
+    raise HTTPException(400, "Upload an Excel (.xlsx) or CSV file")
+
+
+def _blank(v) -> bool:
+    return v is None or (isinstance(v, str) and not v.strip())
+
+
+def _num(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return v
+    try:
+        f = float(str(v).replace(",", "").strip())
+        return int(f) if f.is_integer() else f
+    except ValueError:
+        return None
+
+
+def build_from_sheet(raw: List[list]) -> (List[dict], List[dict]):
+    import datetime as dt
+    raw = [r for r in raw if any(not _blank(v) for v in r)]
+    if not raw:
+        raise HTTPException(400, "That file has no data")
+    width = min(MAX_COLUMNS, max(max((i + 1 for i, v in enumerate(r) if not _blank(v)), default=0) for r in raw))
+    header, body = raw[0], raw[1:MAX_ROWS + 1]
+    names, seen = [], {}
+    for i in range(width):
+        n = str(header[i]).strip() if i < len(header) and not _blank(header[i]) else f"Column {i + 1}"
+        seen[n] = seen.get(n, 0) + 1
+        names.append(n if seen[n] == 1 else f"{n} ({seen[n]})")
+    columns, rows = [], [{} for _ in body]
+    for i, name in enumerate(names):
+        vals = [(r[i] if i < len(r) else None) for r in body]
+        filled = [v for v in vals if not _blank(v)]
+        col = {"id": short_id(), "name": name[:80], "type": "text", "width": 180}
+        conv = lambda v: str(v).strip()
+        if filled and all(isinstance(v, bool) or str(v).strip().lower() in ("true", "false", "yes", "no") for v in filled):
+            col["type"], col["width"] = "checkbox", 110
+            conv = lambda v: v if isinstance(v, bool) else str(v).strip().lower() in ("true", "yes")
+        elif filled and all(isinstance(v, (dt.date, dt.datetime)) for v in filled):
+            col["type"], col["width"] = "date", 150
+            conv = lambda v: v.date().isoformat() if isinstance(v, dt.datetime) else v.isoformat()
+        elif filled and all(_num(v) is not None for v in filled):
+            col["type"], col["width"] = "number", 130
+            conv = _num
+        elif filled and all(str(v).strip().lower().startswith(("http://", "https://")) for v in filled):
+            col["type"] = "link"
+        else:
+            labels = list(dict.fromkeys(str(v).strip() for v in filled))
+            if 2 <= len(labels) <= 12 and len(filled) >= 4 and len(labels) <= len(filled) / 2 and max(map(len, labels)) <= 40:
+                col["type"], col["width"] = "dropdown", 170
+                palette = OPTION_COLORS[1:] + OPTION_COLORS[:1]
+                col["options"] = [{"id": short_id(), "label": l[:60], "color": palette[k % len(palette)]} for k, l in enumerate(labels)]
+                by_label = {o["label"]: o["id"] for o in col["options"]}
+                conv = lambda v, m=by_label: m.get(str(v).strip()[:60])
+            else:
+                longest = max((len(str(v)) for v in filled), default=0)
+                col["width"] = 140 if longest < 12 else 200 if longest < 30 else 280
+        for r, v in zip(rows, vals):
+            if not _blank(v):
+                cv = clean_value(conv(v))
+                if cv is not None and cv != "":
+                    r[col["id"]] = cv
+        columns.append(col)
+    return clean_columns(columns), rows
+
+
+@app.post("/api/trackers/import")
+async def import_tracker(title: str = Form(default=""), file: UploadFile = File(...), user: dict = Depends(current_user)):
+    no_guests(user)
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "File is larger than 25 MB")
+    name = file.filename or "sheet.xlsx"
+    columns, rows = await asyncio.to_thread(lambda: build_from_sheet(_sheet_rows(name, data)))
+    tid = secrets.token_hex(8)
+    with db() as c:
+        create_tracker_rows(c, tid, user["id"], title.strip()[:120] or os.path.splitext(name)[0][:120] or "Imported tracker", columns, rows or [{}])
+    return {"id": tid, "rows": len(rows), "columns": len(columns)}
+
+
+# --- one tracker ---
+@app.get("/api/trackers/{tid}")
+def get_tracker(tid: str, user: dict = Depends(current_user)):
+    t = tracker_access(tid, user)
+    with db() as c:
+        rows = c.execute("SELECT * FROM tracker_rows WHERE tracker_id=? ORDER BY pos, id", (tid,)).fetchall()
+        members = tracker_members(c, tid)
+    return {"id": t["id"], "title": t["title"], "owner_id": t["owner_id"], "role": t["role"], "updated_at": t["updated_at"],
+            "columns": json.loads(t["columns"]), "rows": [row_out(r) for r in rows], "members": members}
+
+
+class TrackerPatch(BaseModel):
+    title: Optional[str] = None
+    columns: Optional[List[dict]] = None
+
+
+@app.patch("/api/trackers/{tid}")
+async def update_tracker(tid: str, body: TrackerPatch, user: dict = Depends(current_user)):
+    t = tracker_access(tid, user, "edit")
+    title = (body.title.strip()[:120] or "Untitled tracker") if body.title is not None else t["title"]
+    columns = clean_columns(body.columns) if body.columns is not None else json.loads(t["columns"])
+    with db() as c:
+        c.execute("UPDATE trackers SET title=?, columns=? WHERE id=?", (title, json.dumps(columns), tid))
+        touch(c, tid)
+    await tracker_push(tid, {"type": "tracker_meta", "title": title, "columns": columns, "by": user["id"]})
+    if body.title is not None and title != t["title"]:
+        await tracker_push(tid, {"type": "tracker_list"})
+    return {"title": title, "columns": columns}
+
+
+@app.delete("/api/trackers/{tid}")
+async def delete_tracker(tid: str, user: dict = Depends(current_user)):
+    tracker_access(tid, user, "owner")
+    uids = tracker_member_ids(tid)
+    with db() as c:
+        c.execute("DELETE FROM trackers WHERE id=?", (tid,))
+    await tracker_push(tid, {"type": "tracker_gone", "reason": "deleted"}, uids)
+    return {"ok": True}
+
+
+# --- rows ---
+class RowIn(BaseModel):
+    after: Optional[int] = None    # insert below this row
+    before: Optional[int] = None   # or above this one; neither = at the end
+    cells: Dict[str, Any] = {}
+
+
+@app.post("/api/trackers/{tid}/rows")
+async def add_row(tid: str, body: RowIn, user: dict = Depends(current_user)):
+    tracker_access(tid, user, "edit")
+    cells = {k: clean_value(v) for k, v in body.cells.items() if ID_RE.match(k) and v not in (None, "")}
+    with db() as c:
+        if c.execute("SELECT COUNT(*) FROM tracker_rows WHERE tracker_id=?", (tid,)).fetchone()[0] >= MAX_ROWS:
+            raise HTTPException(400, f"A tracker can have at most {MAX_ROWS} rows")
+        anchor = body.after if body.after is not None else body.before
+        ref = c.execute("SELECT pos FROM tracker_rows WHERE id=? AND tracker_id=?", (anchor, tid)).fetchone() if anchor is not None else None
+        if ref and body.after is not None:
+            nxt = c.execute("SELECT MIN(pos) FROM tracker_rows WHERE tracker_id=? AND pos>?", (tid, ref["pos"])).fetchone()[0]
+            pos = (ref["pos"] + nxt) / 2 if nxt is not None else ref["pos"] + 1
+        elif ref:
+            prv = c.execute("SELECT MAX(pos) FROM tracker_rows WHERE tracker_id=? AND pos<?", (tid, ref["pos"])).fetchone()[0]
+            pos = (ref["pos"] + prv) / 2 if prv is not None else ref["pos"] - 1
+        else:
+            pos = (c.execute("SELECT MAX(pos) FROM tracker_rows WHERE tracker_id=?", (tid,)).fetchone()[0] or 0) + 1
+        now = touch(c, tid)
+        rid = c.execute("INSERT INTO tracker_rows (tracker_id, pos, cells, updated_at, updated_by) VALUES (?,?,?,?,?) RETURNING id",
+                        (tid, pos, json.dumps(cells), now, user["id"])).fetchone()["id"]
+        row = row_out(c.execute("SELECT * FROM tracker_rows WHERE id=?", (rid,)).fetchone())
+    await tracker_push(tid, {"type": "tracker_row", "row": row, "by": user["id"]})
+    return row
+
+
+class CellsIn(BaseModel):
+    cells: Dict[str, Any]
+
+
+@app.patch("/api/trackers/{tid}/rows/{rid}")
+async def update_cells(tid: str, rid: int, body: CellsIn, user: dict = Depends(current_user)):
+    """Set or clear individual cells. Only the named cells change, so two people editing one row don't clash."""
+    tracker_access(tid, user, "edit")
+    changes = {k: clean_value(v) for k, v in list(body.cells.items())[:MAX_COLUMNS] if ID_RE.match(k)}
+    with db() as c:
+        if not c.execute("SELECT 1 FROM tracker_rows WHERE id=? AND tracker_id=?", (rid, tid)).fetchone():
+            raise HTTPException(404, "Row not found")
+        now = touch(c, tid)
+        for k, v in changes.items():
+            if v is None or v == "":
+                c.execute(f"UPDATE tracker_rows SET cells=json_remove(cells, '$.{k}') WHERE id=?", (rid,))
+            else:
+                c.execute(f"UPDATE tracker_rows SET cells=json_set(cells, '$.{k}', json(?)) WHERE id=?", (json.dumps(v), rid))
+        c.execute("UPDATE tracker_rows SET updated_at=?, updated_by=? WHERE id=?", (now, user["id"], rid))
+    await tracker_push(tid, {"type": "tracker_cells", "row_id": rid, "cells": changes, "by": user["id"]})
+    return {"ok": True}
+
+
+class BulkCellsIn(BaseModel):
+    updates: List[Dict[str, Any]]   # [{"row_id": 1, "cells": {...}}, ...]
+
+
+@app.patch("/api/trackers/{tid}/cells")
+async def update_cells_bulk(tid: str, body: BulkCellsIn, user: dict = Depends(current_user)):
+    """Many cell changes in one transaction (paste, column type conversion)."""
+    tracker_access(tid, user, "edit")
+    applied = []
+    with db() as c:
+        now = touch(c, tid)
+        valid = {r[0] for r in c.execute("SELECT id FROM tracker_rows WHERE tracker_id=?", (tid,))}
+        for u in body.updates[:MAX_ROWS]:
+            rid, cells = u.get("row_id"), u.get("cells")
+            if rid not in valid or not isinstance(cells, dict):
+                continue
+            changes = {k: clean_value(v) for k, v in list(cells.items())[:MAX_COLUMNS] if ID_RE.match(str(k))}
+            for k, v in changes.items():
+                if v is None or v == "":
+                    c.execute(f"UPDATE tracker_rows SET cells=json_remove(cells, '$.{k}') WHERE id=?", (rid,))
+                else:
+                    c.execute(f"UPDATE tracker_rows SET cells=json_set(cells, '$.{k}', json(?)) WHERE id=?", (json.dumps(v), rid))
+            c.execute("UPDATE tracker_rows SET updated_at=?, updated_by=? WHERE id=?", (now, user["id"], rid))
+            applied.append({"row_id": rid, "cells": changes})
+    await tracker_push(tid, {"type": "tracker_cells_bulk", "updates": applied, "by": user["id"]})
+    return {"updated": len(applied)}
+
+
+@app.delete("/api/trackers/{tid}/rows/{rid}")
+async def delete_row(tid: str, rid: int, user: dict = Depends(current_user)):
+    tracker_access(tid, user, "edit")
+    with db() as c:
+        c.execute("DELETE FROM tracker_rows WHERE id=? AND tracker_id=?", (rid, tid))
+        touch(c, tid)
+    await tracker_push(tid, {"type": "tracker_row_deleted", "row_id": rid, "by": user["id"]})
+    return {"ok": True}
+
+
+# --- sharing ---
+class TMembersIn(BaseModel):
+    user_ids: List[str]
+    role: str = "view"
+
+
+class TRoleIn(BaseModel):
+    role: str
+
+
+@app.post("/api/trackers/{tid}/members")
+async def add_tracker_members(tid: str, body: TMembersIn, user: dict = Depends(current_user)):
+    tracker_access(tid, user, "owner")
+    if body.role not in ("view", "edit"):
+        raise HTTPException(400, "Role must be view or edit")
+    now = time.time()
+    with db() as c:
+        ids = [r[0] for r in c.execute(
+            f"SELECT id FROM users WHERE email NOT LIKE '%@guest.local' AND id IN ({','.join('?' * len(body.user_ids))})",
+            body.user_ids[:200]).fetchall()] if body.user_ids else []
+        for uid in ids:
+            c.execute("""INSERT INTO tracker_members VALUES (?,?,?,?) ON CONFLICT(tracker_id,user_id)
+                         DO UPDATE SET role=excluded.role WHERE tracker_members.role != 'owner'""", (tid, uid, body.role, now))
+        members = tracker_members(c, tid)
+    await tracker_push(tid, {"type": "tracker_members", "members": members})
+    await tracker_push(tid, {"type": "tracker_list"}, ids)
+    return members
+
+
+@app.patch("/api/trackers/{tid}/members/{uid}")
+async def set_tracker_role(tid: str, uid: str, body: TRoleIn, user: dict = Depends(current_user)):
+    tracker_access(tid, user, "owner")
+    if body.role not in ("view", "edit"):
+        raise HTTPException(400, "Role must be view or edit")
+    with db() as c:
+        c.execute("UPDATE tracker_members SET role=? WHERE tracker_id=? AND user_id=? AND role != 'owner'", (body.role, tid, uid))
+        members = tracker_members(c, tid)
+    await tracker_push(tid, {"type": "tracker_members", "members": members})
+    return members
+
+
+@app.delete("/api/trackers/{tid}/members/{uid}")
+async def remove_tracker_member(tid: str, uid: str, user: dict = Depends(current_user)):
+    """The owner removes someone, or a member leaves (uid = themselves)."""
+    t = tracker_access(tid, user, "view")
+    if uid != user["id"] and t["role"] != "owner":
+        raise HTTPException(403, "Only the owner can remove people")
+    if uid == t["owner_id"]:
+        raise HTTPException(400, "The owner can't be removed. Delete the tracker instead.")
+    with db() as c:
+        c.execute("DELETE FROM tracker_members WHERE tracker_id=? AND user_id=?", (tid, uid))
+        members = tracker_members(c, tid)
+    await tracker_push(tid, {"type": "tracker_gone", "reason": "removed"}, [uid])
+    await tracker_push(tid, {"type": "tracker_members", "members": members})
+    return members
+
+
+# --- export ---
+@app.get("/api/trackers/{tid}/export")
+def export_tracker(tid: str, token: str = Query(default="")):
+    user = user_for_token(token)
+    if not user:
+        raise HTTPException(401, "Not authenticated")
+    t = tracker_access(tid, user)
+    import datetime as dt
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    cols = json.loads(t["columns"])
+    with db() as c:
+        rows = [row_out(r) for r in c.execute("SELECT * FROM tracker_rows WHERE tracker_id=? ORDER BY pos, id", (tid,)).fetchall()]
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = (re.sub(r"[\\/*?:\[\]]", " ", t["title"]) or "Tracker")[:31]
+    ws.append([col["name"] for col in cols])
+    center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for cell in ws[1]:
+        cell.font, cell.alignment = Font(bold=True, color="202124"), center
+        cell.fill = PatternFill("solid", fgColor="FDE293")
+    for r in rows:
+        out = []
+        for col in cols:
+            v = r["cells"].get(col["id"])
+            if col["type"] == "dropdown":
+                v = next((o["label"] for o in col.get("options", []) if o["id"] == v), None)
+            elif col["type"] == "checkbox":
+                v = bool(v)
+            elif col["type"] == "date" and isinstance(v, str):
+                try:
+                    v = dt.date.fromisoformat(v[:10])
+                except ValueError:
+                    pass
+            out.append(v)
+        ws.append(out)
+    for i, col in enumerate(cols, 1):
+        ws.column_dimensions[get_column_letter(i)].width = max(10, col["width"] / 7)
+    for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = center
+    ws.freeze_panes = "A2"
+    buf = io.BytesIO()
+    wb.save(buf)
+    name = re.sub(r"[^\w\- ]+", "", t["title"]).strip() or "tracker"
+    return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.xlsx"})
 
 
 # ---------- meeting media token (LiveKit SFU) ----------

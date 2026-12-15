@@ -69,7 +69,7 @@ function Preview({ c, me }) {
 }
 
 // ---------- people search (single pick or multi-select) ----------
-function PeopleSearch({ multi, exclude = [], selected = [], onToggle, onPick, autoFocus = true }) {
+export function PeopleSearch({ multi, exclude = [], selected = [], onToggle, onPick, autoFocus = true }) {
   const [q, setQ] = useState('')
   const dq = useDebounced(q.trim(), 200)
   const [results, setResults] = useState([])
