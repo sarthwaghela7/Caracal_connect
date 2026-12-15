@@ -139,3 +139,12 @@
   .list-chips { padding: 2px 12px 8px; }
 }
 @keyframes sheetUp { from { transform: translateY(100%); } to { transform: none; } }
+
+/* image messages: the bubble hugs the picture. A % max-width is ignored when the bubble sizes itself,
+   which left an empty strip to the right of wide photos, so cap with px/vw instead. */
+.bubble.kind-image { width: fit-content; }
+.bubble.kind-image .img-btn img { max-width: min(320px, 62vw); width: auto; height: auto; }
+
+/* typing indicator: a small pill with the dots centred */
+.bubble.typing-bubble { min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 12px 14px; }
+.bubble.typing-bubble i { width: 7px; height: 7px; flex-shrink: 0; }
