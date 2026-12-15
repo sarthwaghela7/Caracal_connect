@@ -120,7 +120,7 @@ mark { background: var(--mark); color: var(--text); }
 /* ---------- app shell (flat, Google-style nav) ---------- */
 .shell { background: var(--bg); }
 .rail { background: var(--bg); width: 248px; padding: 12px 12px 12px 0; gap: 0; border-right: 0; }
-.rail-brand { padding: 8px 16px 8px 20px; margin-bottom: 8px; border-radius: 0 999px 999px 0; }
+.rail-brand { padding: 10px 28px 10px 20px; margin-bottom: 8px; border-radius: 0 999px 999px 0; }
 .rail-brand:hover { background: var(--hover); }
 .rail-item { color: var(--text-2); font-family: var(--display); font-size: .875rem; font-weight: 500; letter-spacing: .01em; border-radius: 0 999px 999px 0; padding: 0 16px 0 24px; height: 48px; gap: 1.1rem; }
 .rail-item .rail-icon :is(svg, .msym) { color: var(--text-2); }
@@ -139,7 +139,7 @@ mark { background: var(--mark); color: var(--text); }
 .shell.rail-collapsed .rail { width: 72px; padding-left: 0; padding-right: 8px; }
 .shell.rail-collapsed .rail-item, .shell.rail-collapsed .rail-brand { padding-left: 0; padding-right: 0; border-radius: 0 999px 999px 0; }
 .avatar { color: #fff; font-family: var(--display); font-weight: 500; }
-@media (max-width: 1000px) { .rail { width: 216px; } }
+@media (max-width: 1000px) { .rail { width: 216px; } .rail-brand { padding-right: 22px; } .rail-brand .logo { --logo-h: 22px !important; } }
 
 /* ---------- chats ---------- */
 .chat-list { background: var(--bg); }
