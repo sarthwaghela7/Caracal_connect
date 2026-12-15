@@ -1270,7 +1270,66 @@ async def create_tracker(body: TrackerIn, user: dict = Depends(current_user)):
 
 
 # --- import ---
-def _sheet_rows(filename: str, data: bytes) -> List[list]:
+PALETTE_RGB = {"yellow": (253, 214, 99), "orange": (252, 173, 112), "red": (242, 139, 130), "pink": (255, 139, 203),
+               "purple": (197, 138, 249), "blue": (138, 180, 248), "teal": (120, 217, 236), "green": (129, 201, 149)}
+
+
+def nearest_color(hexrgb: str) -> str:
+    """Map an Excel fill colour (AARRGGBB / RRGGBB) to the closest tracker option colour by hue."""
+    import colorsys
+    try:
+        h = hexrgb[-6:]
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    except (TypeError, ValueError):
+        return "grey"
+    hue, light, sat = colorsys.rgb_to_hls(r, g, b)
+    if sat < .2 or (max(r, g, b) - min(r, g, b)) < .06:
+        return "grey"
+    def dist(name):
+        ph = colorsys.rgb_to_hls(*(v / 255 for v in PALETTE_RGB[name]))[0]
+        d = abs(hue - ph)
+        return min(d, 1 - d)
+    return min(PALETTE_RGB, key=dist)
+
+
+def _excel_hints(ws) -> Dict[int, dict]:
+    """Per column index: dropdown options from data validation lists, and option colours from
+    'cell equals "X"' conditional formatting rules."""
+    from openpyxl.utils.cell import range_boundaries
+    hints: Dict[int, dict] = {}
+    try:
+        for dv in ws.data_validations.dataValidation:
+            f = (dv.formula1 or "").strip()
+            if dv.type != "list" or not (f.startswith('"') and f.endswith('"')):
+                continue  # only inline lists ("A,B,C"); ranges on other sheets are skipped
+            labels = [x.strip() for x in f[1:-1].split(",") if x.strip()]
+            for rng in str(dv.sqref).split():
+                c1, _, c2, _ = range_boundaries(rng)
+                for ci in range(c1, (c2 or c1) + 1):
+                    hints.setdefault(ci - 1, {})["options"] = labels
+        for rng, rules in ws.conditional_formatting._cf_rules.items():
+            for rule in rules:
+                fill = getattr(getattr(rule, "dxf", None), "fill", None)
+                rgb = None
+                for attr in ("bgColor", "fgColor", "start_color"):
+                    col = getattr(fill, attr, None) if fill else None
+                    if col is not None and getattr(col, "rgb", None) and isinstance(col.rgb, str) and col.rgb not in ("00000000",):
+                        rgb = col.rgb
+                        break
+                if not rgb or rule.type != "cellIs" or rule.operator != "equal" or not rule.formula:
+                    continue
+                label = str(rule.formula[0]).strip().strip('"')
+                for part in str(rng.sqref).split():
+                    c1, _, c2, _ = range_boundaries(part)
+                    for ci in range(c1, (c2 or c1) + 1):
+                        hints.setdefault(ci - 1, {}).setdefault("colors", {})[label] = nearest_color(rgb)
+    except Exception:
+        pass  # hints are a bonus; never fail an import over them
+    return hints
+
+
+def _sheet_rows(filename: str, data: bytes):
+    """(rows, hints) from a CSV or Excel file. hints: column index -> {options, colors} (Excel only)."""
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
     if ext in ("csv", "tsv", "txt"):
         try:
@@ -1278,15 +1337,26 @@ def _sheet_rows(filename: str, data: bytes) -> List[list]:
         except UnicodeDecodeError:
             text = data.decode("latin-1")
         dialect = "excel-tab" if ext == "tsv" else csv.Sniffer().sniff(text[:4096], delimiters=",;\t") if text.strip() else "excel"
-        return [list(r) for r in csv.reader(io.StringIO(text), dialect)]
+        return [list(r) for r in csv.reader(io.StringIO(text), dialect)], {}
     if ext in ("xlsx", "xlsm"):
         import openpyxl  # imported lazily: only needed for imports/exports
+        hints = {}
+        if len(data) <= 3 * 1024 * 1024:  # full load (needed for dropdown lists / colours) only for modest files
+            try:
+                wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+                ws = wb.active
+                hints = _excel_hints(ws)
+                rows = [list(r) for _, r in zip(range(MAX_ROWS + 50), ws.iter_rows(values_only=True))]
+                wb.close()
+                return rows, hints
+            except Exception:
+                pass
         try:
             wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         except Exception:
             raise HTTPException(400, "Couldn't read that Excel file")
         try:
-            return [list(r) for _, r in zip(range(MAX_ROWS + 50), wb.active.iter_rows(values_only=True))]
+            return [list(r) for _, r in zip(range(MAX_ROWS + 50), wb.active.iter_rows(values_only=True))], hints
         finally:
             wb.close()
     if ext == "xls":
@@ -1310,7 +1380,8 @@ def _num(v):
         return None
 
 
-def build_from_sheet(raw: List[list]) -> (List[dict], List[dict]):
+def build_from_sheet(raw: List[list], hints: Optional[Dict[int, dict]] = None) -> (List[dict], List[dict]):
+    hints = hints or {}
     import datetime as dt
     raw = [r for r in raw if any(not _blank(v) for v in r)]
     if not raw:
@@ -1328,7 +1399,18 @@ def build_from_sheet(raw: List[list]) -> (List[dict], List[dict]):
         filled = [v for v in vals if not _blank(v)]
         col = {"id": short_id(), "name": name[:80], "type": "text", "width": 180}
         conv = lambda v: str(v).strip()
-        if filled and all(isinstance(v, bool) or str(v).strip().lower() in ("true", "false", "yes", "no") for v in filled):
+        hint = hints.get(i, {})
+        listed = hint.get("options")
+        if listed and filled and all(isinstance(v, str) for v in filled) and not all(str(v).strip().lower() in ("yes", "no", "true", "false") for v in filled):
+            # the sheet itself defines a dropdown list here: keep it, plus any values typed outside it
+            labels = list(dict.fromkeys(listed + [str(v).strip() for v in filled]))[:60]
+            colors = hint.get("colors", {})
+            palette = OPTION_COLORS[1:] + OPTION_COLORS[:1]
+            col["type"], col["width"] = "dropdown", 170
+            col["options"] = [{"id": short_id(), "label": l[:60], "color": colors.get(l, palette[k % len(palette)])} for k, l in enumerate(labels)]
+            by_label = {o["label"]: o["id"] for o in col["options"]}
+            conv = lambda v, m=by_label: m.get(str(v).strip()[:60])
+        elif filled and all(isinstance(v, bool) or str(v).strip().lower() in ("true", "false", "yes", "no") for v in filled):
             col["type"], col["width"] = "checkbox", 110
             conv = lambda v: v if isinstance(v, bool) else str(v).strip().lower() in ("true", "yes")
         elif filled and all(isinstance(v, (dt.date, dt.datetime)) for v in filled):
@@ -1341,10 +1423,13 @@ def build_from_sheet(raw: List[list]) -> (List[dict], List[dict]):
             col["type"] = "link"
         else:
             labels = list(dict.fromkeys(str(v).strip() for v in filled))
-            if 2 <= len(labels) <= 12 and len(filled) >= 4 and len(labels) <= len(filled) / 2 and max(map(len, labels)) <= 40:
+            named = re.search(r"status|stage|priority|state|phase|category|type|severity|level", name, re.I)
+            repeats = len(filled) >= 4 and len(labels) <= len(filled) / 2
+            if 2 <= len(labels) <= 12 and (repeats or (named and len(filled) >= 2)) and max(map(len, labels)) <= 40:
                 col["type"], col["width"] = "dropdown", 170
                 palette = OPTION_COLORS[1:] + OPTION_COLORS[:1]
-                col["options"] = [{"id": short_id(), "label": l[:60], "color": palette[k % len(palette)]} for k, l in enumerate(labels)]
+                colors = hint.get("colors", {})
+                col["options"] = [{"id": short_id(), "label": l[:60], "color": colors.get(l, palette[k % len(palette)])} for k, l in enumerate(labels)]
                 by_label = {o["label"]: o["id"] for o in col["options"]}
                 conv = lambda v, m=by_label: m.get(str(v).strip()[:60])
             else:
@@ -1366,7 +1451,7 @@ async def import_tracker(title: str = Form(default=""), file: UploadFile = File(
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "File is larger than 25 MB")
     name = file.filename or "sheet.xlsx"
-    columns, rows = await asyncio.to_thread(lambda: build_from_sheet(_sheet_rows(name, data)))
+    columns, rows = await asyncio.to_thread(lambda: build_from_sheet(*_sheet_rows(name, data)))
     tid = secrets.token_hex(8)
     with db() as c:
         create_tracker_rows(c, tid, user["id"], title.strip()[:120] or os.path.splitext(name)[0][:120] or "Imported tracker", columns, rows or [{}])

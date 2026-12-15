@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, getToken } from '../api.js'
 import { useAuth } from '../App.jsx'
 import { useChat } from '../meet/chat.jsx'
 import { PeopleSearch } from './Chats.jsx'
 import { Avatar } from '../components/Tile.jsx'
 import { ago, ROLE_LABEL } from './Trackers.jsx'
+import { COLORS, fmtDate, optionOf, textOf } from './trackerUtil.js'
+import Analytics from './TrackerAnalytics.jsx'
 import {
-  ArrowDown, ArrowLeft, ArrowUp, Check, ChevronLeft, ChevronRight, Download, InsertLeft, InsertRight, Link2, LogOut, MoreVertical,
-  Palette, Pencil, Plus, RowAbove, RowBelow, Search, Share, Trash, TypeCheckbox, TypeDate, TypeDropdown, TypeNumber, TypeText, Visibility, X,
+  Analytics as AnalyticsIcon, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronLeft, ChevronRight, Download, InsertLeft, InsertRight, Link2, LogOut, MoreVertical,
+  Palette, Pencil, Plus, RowAbove, Table, RowBelow, Search, Share, Trash, TypeCheckbox, TypeDate, TypeDropdown, TypeNumber, TypeText, Visibility, X,
 } from '../icons.jsx'
 
-// ---------- column types and colours ----------
-export const COLORS = ['grey', 'yellow', 'orange', 'red', 'pink', 'purple', 'blue', 'teal', 'green']
+// ---------- column types ----------
 const TYPES = {
   text: { label: 'Text', icon: TypeText },
   number: { label: 'Number', icon: TypeNumber },
@@ -25,19 +26,6 @@ const ROW_H = 44
 const NUM_W = 56
 const newId = () => Math.random().toString(16).slice(2, 10).padEnd(8, '0')
 
-const optionOf = (col, v) => col.options?.find((o) => o.id === v)
-const fmtDate = (v) => {
-  const d = new Date(`${v}T00:00:00`)
-  return isNaN(d) ? String(v) : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })
-}
-/** Plain text of a cell, for search, sort, copy and type conversion. */
-function textOf(col, v) {
-  if (v === undefined || v === null || v === '') return ''
-  if (col.type === 'dropdown') return optionOf(col, v)?.label ?? ''
-  if (col.type === 'checkbox') return v ? 'Yes' : ''
-  if (col.type === 'date') return fmtDate(v)
-  return String(v)
-}
 const TRUTHY = new Set(['yes', 'y', 'true', '1', 'x', 'done', '✓', 'checked'])
 /** Value for `col` from a typed / pasted string; undefined if it doesn't fit the type. */
 function parseFor(col, s) {
@@ -225,6 +213,9 @@ function ShareModal({ t, me, onClose, onLeave, setMembers }) {
 export default function Tracker() {
   const { id } = useParams()
   const nav = useNavigate()
+  const [params, setParams] = useSearchParams()
+  const view = params.get('view') === 'analytics' ? 'analytics' : 'track'
+  const setView = (v) => { setPop(null); setEditing(null); setParams(v === 'analytics' ? { view: v } : {}, { replace: true }) }
   const { user } = useAuth()
   const { subscribe } = useChat()
   const [t, setT] = useState(null)
@@ -500,7 +491,7 @@ export default function Tracker() {
     if (!g) return
     const ro = new ResizeObserver(() => setScroll((s) => ({ ...s, h: g.clientHeight })))
     ro.observe(g); return () => ro.disconnect()
-  }, [t != null])
+  }, [t != null, view])
   const first = Math.max(0, Math.floor(scroll.top / ROW_H) - 8)
   const last = Math.min(rows.length, first + Math.ceil(scroll.h / ROW_H) + 16)
   const visible = rows.slice(first, last)
@@ -524,19 +515,24 @@ export default function Tracker() {
             : <h1 className="ellipsis">{t.title}</h1>}
           <span className="muted small">{t.rows.length} row{t.rows.length === 1 ? '' : 's'} · edited {ago(t.updated_at)}{!canEdit && <> · <Visibility size={14} /> View only</>}</span>
         </div>
-        <label className="tk-search"><Search size={18} /><input placeholder="Search in tracker" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search in tracker" />{q && <button className="icon-btn sm" aria-label="Clear search" onClick={() => setQ('')}><X size={16} /></button>}</label>
+        <div className="tk-seg tk-view" role="tablist" aria-label="View">
+          <button role="tab" aria-selected={view === 'track'} className={view === 'track' ? 'on' : ''} onClick={() => setView('track')}><Table size={18} /> Track</button>
+          <button role="tab" aria-selected={view === 'analytics'} className={view === 'analytics' ? 'on' : ''} onClick={() => setView('analytics')}><AnalyticsIcon size={18} /> Analytics</button>
+        </div>
+        {view === 'track' && <label className="tk-search"><Search size={18} /><input placeholder="Search in tracker" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search in tracker" />{q && <button className="icon-btn sm" aria-label="Clear search" onClick={() => setQ('')}><X size={16} /></button>}</label>}
         <div className="tk-avatars" onClick={() => setSharing(true)} role="button" tabIndex={0} aria-label="People with access">
           {t.members.slice(0, 4).map((m) => <Avatar key={m.id} id={m.id} name={m.name} />)}
           {t.members.length > 4 && <span className="avatar sm tk-more">+{t.members.length - 4}</span>}
         </div>
-        <button className="btn primary small tk-share-btn" onClick={() => setSharing(true)} aria-label={t.role === 'owner' ? 'Share' : 'People'}><Share size={18} /><span>{t.role === 'owner' ? 'Share' : 'People'}</span></button>
+        <button className="btn primary small tk-share-btn" onClick={() => setSharing(true)} aria-label={t.role === 'owner' ? 'Share' : 'People'}><Share size={18} /><span className="lbl">{t.role === 'owner' ? 'Share' : 'People'}</span></button>
         <button className="icon-btn" aria-label="More" onClick={(e) => setPop({ kind: 'more', rect: e.currentTarget.getBoundingClientRect() })}><MoreVertical size={22} /></button>
       </header>
-      {sort && (
+      {view === 'track' && sort && (
         <div className="tk-sortbar">Sorted by <b>{cols.find((c) => c.id === sort.col)?.name}</b> ({sort.dir > 0 ? 'A → Z' : 'Z → A'}) for you only
           <button className="btn ghost small" onClick={() => setSort(null)}>Clear sort</button></div>
       )}
 
+      {view === 'analytics' ? <Analytics t={t} /> : (
       <div className="tk-grid-wrap" ref={grid} tabIndex={0} onKeyDown={onKey} onPaste={onPaste} onScroll={onScroll}>
         <table className="tk-table" style={{ width: totalW }}>
           <colgroup>
@@ -615,6 +611,7 @@ export default function Tracker() {
         </table>
         {!rows.length && <p className="muted tk-norows">{q ? `Nothing matches “${q}”.` : canEdit ? 'No rows yet. Add one below.' : 'No rows yet.'}</p>}
       </div>
+      )}
 
       {pop?.kind === 'col' && popCol && (
         <Pop rect={pop.rect} onClose={() => setPop(null)}>

@@ -186,9 +186,73 @@ tr:hover .tk-num-n { display: none; }
   .tk-avatars { display: none; }
   .tk-title { flex: 1 1 0; }
   .tk-share-btn { width: 40px; height: 40px; padding: 0; }
-  .tk-share-btn span { display: none; }
+  .tk-share-btn .lbl { display: none; }
   .tk-title input, .tk-title h1 { font-size: 1.15rem; }
   .tk-table { font-size: .85rem; }
   .tk-num-btn { display: grid; } .tk-num-n { display: none; }
   .tk-toast { bottom: 84px; }
+}
+
+/* ---------- Track / Analytics switch ---------- */
+.tk-view button { height: 34px; }
+
+/* ---------- analytics ---------- */
+.an { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: 1rem; padding-bottom: 1rem; }
+.an-controls { display: flex; align-items: center; gap: .75rem 1.25rem; flex-wrap: wrap; }
+.an-select { display: flex !important; align-items: center; gap: .6rem; font-size: .85rem; color: var(--text-2); grid-template-columns: none; }
+.an-select select, .an-mini-select { width: auto; padding: .45rem .75rem; border-radius: 8px; font-size: .85rem; background: var(--fill-1); border: 1px solid var(--line); }
+.an-hint { display: inline-flex; align-items: center; gap: .4rem; }
+
+.an-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .75rem; }
+.an-tile { display: grid; align-content: start; gap: .3rem; padding: 1rem 1.1rem; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
+.an-tile-label { font-size: .8rem; color: var(--text-2); }
+.an-tile-value { font-family: var(--display); font-size: 2rem; font-weight: 500; line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums; }
+.an-tile-sub { font-size: .78rem; color: var(--muted); }
+.an-tile.warn .an-tile-value { color: var(--danger); }
+.an-progress { display: block; height: 8px; margin-top: .35rem; border-radius: 999px; background: var(--fill-1); overflow: hidden; }
+.an-progress i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+
+.an-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.an-card { display: grid; align-content: start; gap: .9rem; padding: 1rem 1.1rem 1.1rem; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); min-width: 0; }
+.an-card.wide { grid-column: 1 / -1; }
+.an-card header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.an-card h3 { font-family: var(--display); font-size: 1rem; font-weight: 500; }
+.an-sub { font-size: .8rem; font-weight: 500; color: var(--text-2); margin-top: .2rem; }
+.an-foot { font-size: .75rem; color: var(--muted); }
+
+/* thin segmented whole: 8px, rounded ends, 2px surface gaps between parts */
+.an-seg { display: flex; gap: 2px; height: 8px; border-radius: 999px; overflow: hidden; background: var(--surface); }
+.an-seg span { min-width: 3px; background: var(--tk-dot); }
+
+/* bar list: name | bar | value. Bars are 10px with a 4px rounded data end, square at the baseline. */
+.an-bars { display: grid; gap: 2px; }
+.an-bar-row { display: grid; grid-template-columns: minmax(90px, 32%) minmax(0, 1fr) auto; align-items: center; gap: .75rem; min-height: 30px; padding: 0 6px; border-radius: 6px; }
+.an-bar-row:hover { background: var(--hover); }
+.an-bar-name { display: flex; align-items: center; gap: .5rem; min-width: 0; font-size: .85rem; color: var(--text); }
+.an-bar-name .msym { color: var(--danger); flex-shrink: 0; }
+.an-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--tk-dot); }
+.an-bar-track { display: block; height: 10px; }
+.an-bar { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--tk-dot); transition: width .3s ease; }
+.an-bar.single { background: var(--accent); }
+.an-bar.warn { background: var(--danger); }
+.an-bar-val { display: flex; align-items: baseline; gap: .5rem; justify-content: flex-end; font-size: .85rem; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.an-bar-val em { font-style: normal; min-width: 3.2em; text-align: right; color: var(--muted); font-size: .78rem; }
+
+.an-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; }
+.an-stats div { display: grid; gap: .15rem; padding: .6rem .7rem; border-radius: 8px; background: var(--fill-1); }
+.an-stats span { font-size: .75rem; color: var(--text-2); }
+.an-stats b { font-family: var(--display); font-size: 1.1rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+
+.an-tip { position: fixed; z-index: 95; pointer-events: none; padding: .45rem .65rem; border-radius: 6px; background: #e8eaed; color: #202124; font-size: .8rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .35); white-space: nowrap; }
+
+@media (max-width: 1000px) { .an-cards { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) {
+  .tk-view { order: 4; }
+  .an-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .an-tile { padding: .8rem; }
+  .an-tile-value { font-size: 1.6rem; }
+  .an-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .an-bar-row { grid-template-columns: minmax(80px, 34%) minmax(0, 1fr) auto; gap: .5rem; }
+  .an-tip { display: none; }
 }
