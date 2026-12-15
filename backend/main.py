@@ -1,9 +1,9 @@
-"""Connect - chat + video meetings backend (FastAPI + Postgres/Supabase).
+"""Connect - chat + video meetings backend (FastAPI + SQLite).
 
 - Accounts: one account per email (email + password), bearer tokens.
 - Chats: direct + group conversations, text / image / file messages, pins, search, unread counts.
 - Realtime: /ws/_user pushes chat events; /ws/{room} is meeting presence/lobby/chat; audio/video go through LiveKit (SFU).
-- Files live in Supabase Storage (or ./uploads locally) and are served only to conversation members.
+- Files live on local disk (CONNECT_UPLOADS) and are served only to conversation members.
 """
 import asyncio
 import hashlib
@@ -12,6 +12,7 @@ import mimetypes
 import os
 import re
 import secrets
+import sqlite3
 import string
 import time
 from contextlib import contextmanager
@@ -22,8 +23,6 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-import psycopg
-from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
 
 import livekit_token
@@ -44,59 +43,46 @@ app.add_middleware(
 )
 
 
-# ---------- database (Postgres / Supabase) ----------
-DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-if not DATABASE_URL:
-    raise RuntimeError("Set DATABASE_URL to your Supabase Postgres connection string")
+# ---------- database (SQLite, one file on the server's disk) ----------
+DB_PATH = os.environ.get("CONNECT_DB", os.path.join(BASE, "data", "connect.db"))
+os.makedirs(os.path.dirname(os.path.abspath(DB_PATH)), exist_ok=True)
 
 
 class Row(dict):
-    """Row that supports row["col"], row[0] and dict(row), like sqlite3.Row did."""
+    """Row that supports row["col"], row[0] and dict(row)."""
 
     def __getitem__(self, k):
         return list(self.values())[k] if isinstance(k, int) else super().__getitem__(k)
 
 
-def _row_factory(cursor):
-    cols = [d.name for d in cursor.description] if cursor.description else []
-    return lambda values: Row(zip(cols, values))
+def _row_factory(cursor, values):
+    return Row(zip([d[0] for d in cursor.description], values))
 
 
-class Conn:
-    """Thin wrapper so the SQL below can keep using `?` placeholders."""
-
-    def __init__(self, raw: psycopg.Connection) -> None:
-        self.raw = raw
-
-    @staticmethod
-    def _q(sql: str) -> str:
-        return sql.replace("%", "%%").replace("?", "%s")
-
-    def execute(self, sql: str, args=()):
-        return self.raw.execute(self._q(sql), args)
-
-    def executemany(self, sql: str, seq):
-        cur = self.raw.cursor()
-        cur.executemany(self._q(sql), seq)
-        return cur
-
-
-pool = ConnectionPool(
-    DATABASE_URL,
-    min_size=1,
-    max_size=int(os.environ.get("DB_POOL_MAX", "10")),
-    # prepare_threshold=None keeps this working behind Supabase's transaction pooler (port 6543)
-    kwargs={"row_factory": _row_factory, "prepare_threshold": None},
-    check=ConnectionPool.check_connection,
-    open=True,
-)
+def _connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=15, isolation_level=None, check_same_thread=False)
+    conn.row_factory = _row_factory
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
 
 
 @contextmanager
 def db():
-    """Transaction: commits on success, rolls back on error, returns the connection to the pool."""
-    with pool.connection() as raw:
-        yield Conn(raw)
+    """Transaction: commits on success, rolls back on error. A fresh connection each time is cheap in SQLite
+    and keeps nested db() calls (and the threadpool) independent of each other."""
+    conn = _connect()
+    try:
+        conn.execute("BEGIN")
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
 
 
 SCHEMA = [
@@ -105,24 +91,27 @@ SCHEMA = [
         email TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL,
         pw_hash TEXT NOT NULL,
-        created_at DOUBLE PRECISION NOT NULL)""",
+        created_at REAL NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS tokens (
         token TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        created_at DOUBLE PRECISION NOT NULL)""",
+        created_at REAL NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_tokens_user ON tokens(user_id)",
     """CREATE TABLE IF NOT EXISTS rooms (
         code TEXT PRIMARY KEY,
         title TEXT NOT NULL,
         host_id TEXT NOT NULL REFERENCES users(id),
-        created_at DOUBLE PRECISION NOT NULL,
-        starts_at DOUBLE PRECISION,
+        created_at REAL NOT NULL,
+        starts_at REAL,
         duration INTEGER NOT NULL DEFAULT 30,
         notes TEXT NOT NULL DEFAULT '')""",
+    "CREATE INDEX IF NOT EXISTS idx_rooms_host ON rooms(host_id)",
     """CREATE TABLE IF NOT EXISTS attendance (
         room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        joined_at DOUBLE PRECISION NOT NULL,
+        joined_at REAL NOT NULL,
         PRIMARY KEY (room_code, user_id))""",
+    "CREATE INDEX IF NOT EXISTS idx_attendance_user ON attendance(user_id)",
     """CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL DEFAULT 'dm',   -- dm | group
@@ -130,14 +119,14 @@ SCHEMA = [
         created_by TEXT,
         a_id TEXT,                         -- dm only (sorted pair)
         b_id TEXT,
-        created_at DOUBLE PRECISION NOT NULL,
-        last_at DOUBLE PRECISION NOT NULL,
+        created_at REAL NOT NULL,
+        last_at REAL NOT NULL,
         UNIQUE (a_id, b_id))""",
     """CREATE TABLE IF NOT EXISTS conv_members (
         conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id),
         role TEXT NOT NULL DEFAULT 'member',  -- admin | member
-        joined_at DOUBLE PRECISION NOT NULL,
+        joined_at REAL NOT NULL,
         PRIMARY KEY (conv_id, user_id))""",
     "CREATE INDEX IF NOT EXISTS idx_members_user ON conv_members(user_id)",
     """CREATE TABLE IF NOT EXISTS files (
@@ -145,64 +134,65 @@ SCHEMA = [
         owner_id TEXT NOT NULL REFERENCES users(id),
         name TEXT NOT NULL,
         mime TEXT NOT NULL,
-        size BIGINT NOT NULL,
-        created_at DOUBLE PRECISION NOT NULL)""",
+        size INTEGER NOT NULL,
+        created_at REAL NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS messages (
-        id BIGSERIAL PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         sender_id TEXT NOT NULL REFERENCES users(id),
         kind TEXT NOT NULL,            -- text | image | file | system
         text TEXT NOT NULL DEFAULT '',
         file_id TEXT REFERENCES files(id),
-        created_at DOUBLE PRECISION NOT NULL,
-        pinned_at DOUBLE PRECISION,
-        pinned_by TEXT)""",
+        created_at REAL NOT NULL,
+        pinned_at REAL,
+        pinned_by TEXT,
+        reply_to INTEGER,
+        edited_at REAL,
+        deleted_at REAL)""",
     "CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id)",
-    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to BIGINT",
-    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS edited_at DOUBLE PRECISION",
-    "ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_at DOUBLE PRECISION",
     """CREATE TABLE IF NOT EXISTS hidden_messages (
-        message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id),
         PRIMARY KEY (message_id, user_id))""",
     """CREATE TABLE IF NOT EXISTS reads (
         conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id),
-        last_read BIGINT NOT NULL DEFAULT 0,
+        last_read INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (conv_id, user_id))""",
     """CREATE TABLE IF NOT EXISTS reactions (
-        message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id),
         emoji TEXT NOT NULL,
-        created_at DOUBLE PRECISION NOT NULL,
+        created_at REAL NOT NULL,
         PRIMARY KEY (message_id, user_id, emoji))""",
     """CREATE TABLE IF NOT EXISTS stars (
-        message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id),
-        created_at DOUBLE PRECISION NOT NULL,
+        created_at REAL NOT NULL,
         PRIMARY KEY (message_id, user_id))""",
 ]
-TABLES = ["hidden_messages", "reactions", "stars", "users", "tokens", "rooms", "attendance", "conversations", "conv_members", "files", "messages", "reads"]
+# Columns added after the first release; older database files get them on boot.
+MIGRATIONS = {"messages": [("reply_to", "INTEGER"), ("edited_at", "REAL"), ("deleted_at", "REAL")]}
 
 
 def init_db() -> None:
-    with db() as c:
-        c.execute("SELECT pg_advisory_xact_lock(727274)")  # serialise concurrent boots
-        for stmt in SCHEMA:
-            c.execute(stmt)
-        # Supabase exposes `public` tables over its REST API. RLS with no policies blocks that
-        # route entirely; this backend connects as a privileged role, so it is unaffected.
-        for t in TABLES:
-            c.execute(f"ALTER TABLE {t} ENABLE ROW LEVEL SECURITY")
+    conn = _connect()
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")  # readers never block the writer; persistent per file
+        with db() as c:
+            for stmt in SCHEMA:
+                c.execute(stmt)
+            for table, cols in MIGRATIONS.items():
+                have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+                for col, typ in cols:
+                    if col not in have:
+                        c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    finally:
+        conn.close()
 
 
 init_db()
 storage.init()
-
-
-@app.on_event("shutdown")
-def _close_pool() -> None:
-    pool.close()
 
 
 # ---------- auth helpers ----------
@@ -279,7 +269,7 @@ def register(body: RegisterIn):
     try:
         with db() as c:
             c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(body.password), time.time()))
-    except psycopg.errors.UniqueViolation:
+    except sqlite3.IntegrityError:
         raise HTTPException(409, "An account with this email already exists. Log in instead.")
     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
 
@@ -443,7 +433,7 @@ MSG_SELECT = """SELECT m.*, f.name AS f_name, f.mime AS f_mime, f.size AS f_size
                 FROM messages m LEFT JOIN files f ON f.id = m.file_id"""
 
 
-def reactions_for(c: Conn, ids: List[int]) -> Dict[int, List[dict]]:
+def reactions_for(c: sqlite3.Connection, ids: List[int]) -> Dict[int, List[dict]]:
     out: Dict[int, Dict[str, List[str]]] = {}
     if not ids:
         return {}
@@ -453,7 +443,7 @@ def reactions_for(c: Conn, ids: List[int]) -> Dict[int, List[dict]]:
     return {k: [{"emoji": e, "user_ids": u} for e, u in v.items()] for k, v in out.items()}
 
 
-def reply_previews(c: Conn, msgs: List[dict]) -> None:
+def reply_previews(c: sqlite3.Connection, msgs: List[dict]) -> None:
     """Attach a small quote of the message each one replies to."""
     ids = list({m["reply_to"] for m in msgs if m.get("reply_to")})
     if not ids:
@@ -470,7 +460,7 @@ def reply_previews(c: Conn, msgs: List[dict]) -> None:
             m["reply"] = by_id.get(m["reply_to"])
 
 
-def decorate(c: Conn, msgs: List[dict], uid: Optional[str]) -> List[dict]:
+def decorate(c: sqlite3.Connection, msgs: List[dict], uid: Optional[str]) -> List[dict]:
     """Add reactions (shared), reply quotes and the viewer's own starred flag."""
     reply_previews(c, msgs)
     ids = [m["id"] for m in msgs]
@@ -485,14 +475,14 @@ def decorate(c: Conn, msgs: List[dict], uid: Optional[str]) -> List[dict]:
     return msgs
 
 
-def members_out(c: Conn, conv_id: str) -> List[dict]:
+def members_out(c: sqlite3.Connection, conv_id: str) -> List[dict]:
     rows = c.execute(
         """SELECT u.id, u.name, u.email, m.role FROM conv_members m JOIN users u ON u.id = m.user_id
            WHERE m.conv_id=? ORDER BY (m.role='admin') DESC, m.joined_at""", (conv_id,)).fetchall()
     return [{**dict(r), "online": users_hub.online(r["id"])} for r in rows]
 
 
-def conv_summary(c: Conn, conv, uid: str) -> dict:
+def conv_summary(c: sqlite3.Connection, conv, uid: str) -> dict:
     last = c.execute(MSG_SELECT + " WHERE m.conv_id=? ORDER BY m.id DESC LIMIT 1", (conv["id"],)).fetchone()
     read = c.execute("SELECT last_read FROM reads WHERE conv_id=? AND user_id=?", (conv["id"], uid)).fetchone()
     unread = c.execute(
@@ -527,7 +517,7 @@ async def push_summaries(conv_id: str, event: str = "conversation", uids: Option
         await users_hub.push(u, {"type": event, "conversation": s})
 
 
-def add_system(c: Conn, conv_id: str, actor: str, text: str) -> int:
+def add_system(c: sqlite3.Connection, conv_id: str, actor: str, text: str) -> int:
     msg_id = c.execute(
         "INSERT INTO messages (conv_id, sender_id, kind, text, created_at) VALUES (?,?,?,?,?) RETURNING id",
         (conv_id, actor, "system", text, time.time())).fetchone()["id"]
@@ -604,7 +594,7 @@ def require_admin(conv, uid: str) -> None:
         raise HTTPException(403, "Only group admins can do that")
 
 
-def names(c: Conn, ids: List[str]) -> List[str]:
+def names(c: sqlite3.Connection, ids: List[str]) -> List[str]:
     return [c.execute("SELECT name FROM users WHERE id=?", (i,)).fetchone()["name"] for i in ids]
 
 
@@ -947,7 +937,7 @@ async def mark_read(conv_id: str, body: ReadIn, user: dict = Depends(current_use
         raise HTTPException(404, "Chat not found")
     with db() as c:
         c.execute("""INSERT INTO reads VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
-                     DO UPDATE SET last_read=GREATEST(reads.last_read, excluded.last_read)""", (conv_id, user["id"], body.message_id))
+                     DO UPDATE SET last_read=MAX(reads.last_read, excluded.last_read)""", (conv_id, user["id"], body.message_id))
     await users_hub.push_many(member_ids(conv_id),
                               {"type": "read", "conv_id": conv_id, "id": user["id"], "message_id": body.message_id}, exclude=user["id"])
     return {"ok": True}
@@ -972,7 +962,7 @@ def search_messages(q: str = "", conv_id: Optional[str] = None, user: dict = Dep
         return []
     like = f"%{q}%"
     sql = MSG_SELECT + """ JOIN conv_members cm ON cm.conv_id = m.conv_id AND cm.user_id = ?
-          WHERE m.kind != 'system' AND m.deleted_at IS NULL AND (m.text ILIKE ? OR f.name ILIKE ?)"""
+          WHERE m.kind != 'system' AND m.deleted_at IS NULL AND (m.text LIKE ? OR f.name LIKE ?)"""
     args: list = [user["id"], like, like]
     if conv_id:
         sql += " AND m.conv_id=?"
@@ -1000,14 +990,14 @@ def get_file(file_id: str, token: str = Query(default=""), download: int = 0):
                WHERE f.id=? LIMIT 1""", (user["id"], file_id)).fetchone()
     if not row:
         raise HTTPException(404, "File not found")
-    data = storage.get(row["id"])
-    if data is None:
+    fpath = storage.path(row["id"])
+    if fpath is None:
         raise HTTPException(404, "File not found")
     # Only types that can't run script are shown inline; everything else (html, svg, ...) is forced to download.
     safe = row["mime"].split(";")[0].strip().lower() in INLINE_MIMES or row["mime"].startswith(("image/", "video/", "audio/")) and row["mime"] != "image/svg+xml"
     disp = "inline" if safe and not download else "attachment"
-    return Response(data, media_type=row["mime"],
-                    headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(row['name'])}",
+    return FileResponse(fpath, media_type=row["mime"],
+                        headers={"Content-Disposition": f"{disp}; filename*=UTF-8''{quote(row['name'])}",
                              "X-Content-Type-Options": "nosniff"})
 
 

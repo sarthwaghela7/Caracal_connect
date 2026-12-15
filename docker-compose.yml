@@ -1,0 +1,40 @@
+# Production stack for one VPS. Run deploy/setup.sh once; it writes .env and deploy/livekit.yaml.
+#   app      FastAPI + built frontend + SQLite (./data on the host's disk)
+#   livekit  self-hosted SFU for audio/video, with its built-in STUN/TURN
+#   caddy    HTTPS (Let's Encrypt) for $DOMAIN: /rtc -> LiveKit, everything else -> app
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LIVEKIT_URL: wss://${DOMAIN}
+    ports:
+      - "127.0.0.1:8000:8000"     # only Caddy talks to it
+    volumes:
+      - ./data:/data
+    mem_limit: 1g
+
+  livekit:
+    image: livekit/livekit-server:v1.14
+    restart: unless-stopped
+    network_mode: host            # WebRTC needs the real UDP ports; no Docker NAT in between
+    command: --config /etc/livekit.yaml
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
+      # TURN/TLS reuses the certificate Caddy obtains for $DOMAIN
+      - ./deploy/caddy/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${DOMAIN}:/certs:ro
+    mem_limit: 1536m
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      DOMAIN: ${DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/caddy/data:/data
+      - ./deploy/caddy/config:/config
+    mem_limit: 256m

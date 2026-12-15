@@ -1,0 +1,12 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/dist
+backend/data
+backend/uploads
+backend/*.db*
+.git
+.env
+deploy/caddy
+deploy/backups
+deploy/livekit.yaml

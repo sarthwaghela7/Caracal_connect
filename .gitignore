@@ -8,3 +8,10 @@ __pycache__/
 uploads/
 .env
 .DS_Store
+
+# deployment
+.env
+data/
+deploy/livekit.yaml
+deploy/caddy/
+deploy/backups/
