@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CalendarDots, CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, Keyboard, Link2, NewVideo, Pencil, Plus, Video, X } from '../icons.jsx'
+import { ArrowRight, CalendarDots, CalendarPlus, Check, Copy, Keyboard, Lightning, Link2, Pencil, Video, X } from '../icons.jsx'
 import { api } from '../api.js'
-import { DoodleCalendar, DoodleCall, DoodleFree, DoodleLink } from '../components/Doodles.jsx'
+import { DoodleFree } from '../components/Doodles.jsx'
+import { useAuth } from '../App.jsx'
 import { addDays, fmtTime, linkFor, onDay, roomEnd, roomStart, sameDay, ScheduleModal, startOfDay } from '../meet/schedule.jsx'
 
 const CODE = /[a-z]{3}-[a-z]{4}-[a-z]{3}/
@@ -49,62 +50,35 @@ export function MeetingRow({ m, onEdit, onRemove, compact }) {
   )
 }
 
-/** "New meeting" button with its three options. */
-function NewMenu({ onStart, onLink, onSchedule }) {
-  const [open, setOpen] = useState(false)
-  const ref = useRef()
-  useEffect(() => {
-    if (!open) return
-    const h = (e) => ref.current && !ref.current.contains(e.target) && setOpen(false)
-    const k = (e) => e.key === 'Escape' && setOpen(false)
-    document.addEventListener('mousedown', h); document.addEventListener('keydown', k)
-    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k) }
-  }, [open])
-  const act = (f) => () => { setOpen(false); f() }
-  return (
-    <div className="new-menu" ref={ref}>
-      <button className="btn primary mh-new" aria-expanded={open} onClick={() => setOpen(!open)}><NewVideo size={20} /> New meeting</button>
-      {open && (
-        <div className="menu-pop" role="menu">
-          <button role="menuitem" onClick={act(onLink)}><Link2 size={20} /> Create a meeting for later</button>
-          <button role="menuitem" onClick={act(onStart)}><Plus size={20} /> Start an instant meeting</button>
-          <button role="menuitem" onClick={act(onSchedule)}><CalendarPlus size={20} /> Schedule a meeting</button>
-        </div>
-      )}
-    </div>
-  )
+function greeting(d) {
+  const h = d.getHours()
+  return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'
 }
 
-const SLIDES = [
-  { art: DoodleCall, title: 'Meet face to face', text: 'Start a room in one click and bring in anyone who has the link.' },
-  { art: DoodleCalendar, title: 'Plan ahead', text: 'Schedule meetings and see the whole week at a glance in Calendar.' },
-  { art: DoodleLink, title: 'Share a link', text: 'Create a link now and use it whenever your team is ready.' },
-]
+/** "in 2 h 5 min" / "in 12 min" / "now" until a start time. */
+function until(t, now) {
+  const m = Math.round((t - now) / 60000)
+  if (m <= 0) return 'now'
+  if (m < 60) return `in ${m} min`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `in ${h} h${m % 60 ? ` ${m % 60} min` : ''}`
+  const d = Math.round(h / 24)
+  return `in ${d} day${d > 1 ? 's' : ''}`
+}
 
-function Carousel() {
-  const [i, setI] = useState(0)
-  const [paused, setPaused] = useState(false)
-  useEffect(() => {
-    if (paused) return
-    const t = setInterval(() => setI((n) => (n + 1) % SLIDES.length), 7000)
-    return () => clearInterval(t)
-  }, [paused])
-  const s = SLIDES[i], Art = s.art
-  const go = (n) => setI((n + SLIDES.length) % SLIDES.length)
+function Tile({ icon: Icon, title, text, onClick, tone }) {
   return (
-    <div className="art" onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
-      <div className="art-stage">
-        <button className="icon-btn art-nav prev" aria-label="Previous" onClick={() => go(i - 1)}><ChevronLeft size={24} /></button>
-        <div className="art-slide" key={i}><Art /><h3>{s.title}</h3><p>{s.text}</p></div>
-        <button className="icon-btn art-nav next" aria-label="Next" onClick={() => go(i + 1)}><ChevronRight size={24} /></button>
-      </div>
-      <div className="art-dots">{SLIDES.map((x, n) => <button key={n} className={n === i ? 'on' : ''} aria-label={x.title} onClick={() => go(n)} />)}</div>
-    </div>
+    <button className={`mh-tile ${tone || ''}`} onClick={onClick}>
+      <span className="mh-tile-ico"><Icon size={22} /></span>
+      <b>{title}</b>
+      <span className="mh-tile-text">{text}</span>
+    </button>
   )
 }
 
 export default function Meet() {
   const nav = useNavigate()
+  const { user } = useAuth()
   const [now, setNow] = useState(new Date())
   const today = startOfDay(now)
   const [day, setDay] = useState(today)
@@ -146,72 +120,81 @@ export default function Meet() {
   const next = rooms.filter((r) => r.starts_at && roomEnd(r) > now && !(r.participants > 0)).sort((a, b) => a.starts_at - b.starts_at)[0]
   const focus = live || next
 
+  const first = (user?.name || '').split(' ')[0]
+
   return (
     <div className="mh">
-      <header className="mh-top">
-        <span className="mh-time">{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+      <header className="mh-greet">
+        <div>
+          <h1>{greeting(now)}{first ? `, ${first}` : ''}</h1>
+          <p className="mh-lead">{now.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })} · {now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</p>
+        </div>
       </header>
 
-      <div className="mh-hero">
-        <section className="mh-left">
-          <h1>Meetings for everyone on your team</h1>
-          <p className="mh-lead">Start a call, plan the week, and pick up the conversation in chat, all from one place.</p>
-          <div className="mh-cta">
-            <NewMenu onStart={startNow} onLink={linkLater} onSchedule={() => setSched({})} />
-            <form className="mh-code" onSubmit={join}>
-              <label className="mh-input">
-                <Keyboard size={22} />
-                <input placeholder="Enter a code or link" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Meeting code or link" />
-              </label>
-              <button className="btn ghost" disabled={!parsed}>Join</button>
-            </form>
+      <section className="mh-tiles" aria-label="Start or join">
+        <Tile icon={Lightning} tone="hot" title="Start now" text="Open a room and invite people as you go" onClick={startNow} />
+        <Tile icon={CalendarPlus} title="Schedule" text="Pick a time and share the invite" onClick={() => setSched({})} />
+        <Tile icon={Link2} title="Get a link" text="Create a room to use later" onClick={linkLater} />
+        <form className="mh-tile mh-join" onSubmit={join}>
+          <span className="mh-tile-ico"><Keyboard size={22} /></span>
+          <b>Join with a code</b>
+          <div className="mh-join-row">
+            <input placeholder="abc-defg-hij" value={code} onChange={(e) => setCode(e.target.value)} aria-label="Meeting code or link" />
+            <button className="icon-btn" aria-label="Join" disabled={!parsed}><ArrowRight size={20} /></button>
           </div>
-          {error && <div className="dash-error">{error}<button className="icon-btn sm" onClick={() => setError('')}><X size={16} /></button></div>}
+        </form>
+      </section>
+      {error && <div className="dash-error">{error}<button className="icon-btn sm" onClick={() => setError('')}><X size={16} /></button></div>}
 
-          {focus && (
-            <div className={`mh-next ${live ? 'is-live' : ''}`}>
-              <span className={`status ${live ? 'live' : 'next'}`}>{live ? 'Happening now' : 'Up next'}</span>
-              <div className="mh-next-main">
-                <b className="ellipsis">{focus.title}</b>
-                <span className="muted small">{live ? `${live.participants} in call` : `${sameDay(roomStart(focus), today) ? 'Today' : roomStart(focus).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, ${fmtTime(roomStart(focus))}`}</span>
-              </div>
-              <button className="icon-btn" aria-label="Copy link" data-tip={copied === focus.code ? 'Copied' : 'Copy link'} onClick={() => copy(focus.code)}>{copied === focus.code ? <Check size={20} /> : <Copy size={20} />}</button>
-              <button className="btn primary small" onClick={() => nav(`/room/${focus.code}`)}>{focus.guest ? 'Join again' : 'Join'}</button>
-            </div>
-          )}
+      {focus && (
+        <section className={`mh-spot ${live ? 'is-live' : ''}`}>
+          <div className="mh-spot-when">
+            <span className={`status ${live ? 'live' : 'next'}`}>{live ? 'Happening now' : 'Up next'}</span>
+            <strong>{live ? `${live.participants} in call` : until(roomStart(focus), now)}</strong>
+          </div>
+          <div className="mh-spot-main">
+            <b className="ellipsis">{focus.title}</b>
+            <span className="muted small">{sameDay(roomStart(focus), today) ? 'Today' : roomStart(focus).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}, {fmtTime(roomStart(focus))} · {focus.code}</span>
+          </div>
+          <button className="icon-btn" aria-label="Copy link" data-tip={copied === focus.code ? 'Copied' : 'Copy link'} onClick={() => copy(focus.code)}>{copied === focus.code ? <Check size={20} /> : <Copy size={20} />}</button>
+          <button className="btn primary" onClick={() => nav(`/room/${focus.code}`)}><Video size={18} /> {focus.guest ? 'Join again' : 'Join'}</button>
         </section>
-
-        <section className="mh-right"><Carousel /></section>
-      </div>
+      )}
 
       <section className="mh-agenda">
         <header className="mh-agenda-head">
-          <h2>{isToday ? 'Today' : day.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</h2>
+          <h2>Your week</h2>
           <button className="btn ghost small" onClick={() => nav('/calendar')}><CalendarDots size={18} /> Open calendar</button>
         </header>
-        <div className="mh-days" role="tablist" aria-label="Pick a day">
-          {week.map((d) => {
-            const n = forDay(d).length
-            return (
-              <button key={d} role="tab" aria-selected={sameDay(d, day)} className={`mh-day ${sameDay(d, day) ? 'on' : ''}`} onClick={() => setDay(d)}>
-                {sameDay(d, today) ? 'Today' : d.toLocaleDateString([], { weekday: 'short', day: 'numeric' })}
-                {n > 0 && <i>{n}</i>}
-              </button>
-            )
-          })}
-        </div>
-        {events.length ? (
-          <div className="mh-list">{events.map((m) => <MeetingRow key={m.code} m={m} onEdit={(r) => setSched({ room: r })} onRemove={remove} />)}</div>
-        ) : (
-          <div className="mh-empty">
-            <DoodleFree />
-            <div>
-              <b>{isToday ? 'Nothing else today' : 'Nothing scheduled'}</b>
-              <p className="muted">Enjoy the quiet, or plan something with your team.</p>
-              <button className="btn small" onClick={() => setSched({ day })}><CalendarPlus size={18} /> Schedule a meeting</button>
-            </div>
+        <div className="mh-week">
+          <div className="mh-days" role="tablist" aria-label="Pick a day">
+            {week.map((d) => {
+              const n = forDay(d).length
+              return (
+                <button key={d} role="tab" aria-selected={sameDay(d, day)} className={`mh-day ${sameDay(d, day) ? 'on' : ''}`} onClick={() => setDay(d)}>
+                  <span className="mh-day-name">{sameDay(d, today) ? 'Today' : d.toLocaleDateString([], { weekday: 'short' })}</span>
+                  <span className="mh-day-num">{d.getDate()}</span>
+                  {n > 0 && <i>{n}</i>}
+                </button>
+              )
+            })}
           </div>
-        )}
+          <div className="mh-daylist">
+            <h3>{isToday ? 'Today' : day.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
+            {events.length ? (
+              <div className="mh-list">{events.map((m) => <MeetingRow key={m.code} m={m} onEdit={(r) => setSched({ room: r })} onRemove={remove} />)}</div>
+            ) : (
+              <div className="mh-empty">
+                <DoodleFree />
+                <div>
+                  <b>{isToday ? 'Nothing else today' : 'Nothing scheduled'}</b>
+                  <p className="muted">A free slot. Keep it, or plan something with your team.</p>
+                  <button className="btn small" onClick={() => setSched({ day })}><CalendarPlus size={18} /> Schedule a meeting</button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </section>
 
       {sched && <ScheduleModal day={sched.day || day} room={sched.room} onClose={() => setSched(null)}
@@ -220,8 +203,8 @@ export default function Meet() {
       {created && (
         <div className="modal-bg" onClick={() => setCreated(null)}>
           <div className="card modal mh-created" onClick={(e) => e.stopPropagation()}>
-            <div className="row between"><h3>Here’s your meeting link</h3><button className="icon-btn" aria-label="Close" onClick={() => setCreated(null)}><X size={22} /></button></div>
-            <p className="muted">Copy this link and send it to people you want to meet with. Save it so you can use it later, too.</p>
+            <div className="row between"><h3>Your room is ready</h3><button className="icon-btn" aria-label="Close" onClick={() => setCreated(null)}><X size={22} /></button></div>
+            <p className="muted">Send this link to the people you want in the room. It keeps working, so you can use it again later.</p>
             <div className="linkbox">
               <span className="ellipsis">{linkFor(created.code)}</span>
               <button className="icon-btn" aria-label="Copy link" onClick={() => copy(created.code)}>{copied === created.code ? <Check size={20} /> : <Copy size={20} />}</button>

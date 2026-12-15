@@ -57,7 +57,7 @@ export default function Shell() {
       <nav className="rail">
         <button className="rail-brand" onClick={toggle} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           data-tip={collapsed ? 'Expand sidebar' : undefined} title={collapsed ? undefined : 'Collapse sidebar'}>
-          {collapsed ? <Emblem size={34} /> : <Logo size={34} product={false} />}
+          {collapsed ? <Emblem size={34} /> : <Logo size={30} />}
         </button>
         <Tab to="/meet" icon={Video} label="Meet" collapsed={collapsed} />
         <Tab to="/calendar" icon={Calendar} label="Calendar" collapsed={collapsed} />

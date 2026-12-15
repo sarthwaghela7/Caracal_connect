@@ -24,12 +24,10 @@ h2 { font-size: 1.375rem; } h3 { font-size: 1.125rem; font-weight: 500; }
 .logo .logo-img { display: block; height: var(--logo-h, 30px); width: auto; }
 .logo .logo-img.light { display: none; }
 .logo .logo-img.dark { display: block; }
-/* "Connect" sits under the CARACAL wordmark: the wordmark starts at 27.9% of the image width
-   (760x184 px) and ends at 74% of its height, so the label is pulled up into the empty band below it. */
-.logo-stack { display: inline-flex; flex-direction: column; align-items: flex-start; }
-.logo-product { margin: calc(var(--logo-h, 30px) * -.2) 0 0 calc(var(--logo-h, 30px) * 760 / 184 * .279);
-  font-family: var(--display); font-weight: 500; font-size: calc(var(--logo-h, 30px) * .4);
-  letter-spacing: .4em; text-transform: uppercase; color: var(--accent); line-height: 1; white-space: nowrap; }
+.logo-stack { display: inline-flex; align-items: center; gap: .6em; }
+.logo-product { display: inline-flex; align-items: center; gap: .6em; font-family: var(--display); font-weight: 400;
+  font-size: calc(var(--logo-h, 30px) * .56); color: var(--text); line-height: 1; white-space: nowrap; }
+.logo-product::before { content: ''; width: 1.5px; height: 1.1em; background: var(--line-strong); border-radius: 1px; }
 .connect-mark { display: block; flex-shrink: 0; }
 
 /* ---------- buttons (Material pills) ---------- */

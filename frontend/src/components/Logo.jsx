@@ -1,4 +1,4 @@
-/** Caracal brand logo (company, unchanged) with "Connect" set under the CARACAL wordmark. `text={false}` shows the Caracal emblem only. */
+/** Caracal brand logo (company, unchanged) followed by "| Connect". `text={false}` shows the Caracal emblem only. */
 export function Emblem({ size = 32, className = '' }) {
   return <img className={`emblem ${className}`} src="/brand/emblem.png" alt="Caracal" height={size} style={{ height: size, width: 'auto' }} />
 }
