@@ -1,7 +1,7 @@
 /* =====================================================================
    Doodle illustrations: gentle, looping motion
    ===================================================================== */
-.doodle { display: block; color: #e8eaed; overflow: visible; }
+.doodle { display: block; color: var(--text); overflow: visible; }
 .doodle * { transform-box: view-box; }
 
 .dd-bob { animation: ddBob 6s ease-in-out infinite; }

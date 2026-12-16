@@ -1,10 +1,10 @@
 /**
  * Original hand-drawn style illustrations, animated with CSS (see doodles.css).
- * Line work uses currentColor; fills use the matte palette.
+ * Line work uses currentColor; the backdrop blob follows the theme (--surface).
  * All motion stops when the user prefers reduced motion.
  */
 const INK = { stroke: 'currentColor', strokeWidth: 3, strokeLinecap: 'round', strokeLinejoin: 'round' }
-const C = { blue: '#fde293', green: '#81c995', yellow: '#fcad70', red: '#f28b82', slate: '#3c4043', deep: '#202124', mid: '#5f6368', skin: '#f6c7a8', skin2: '#c98d6a' }
+const C = { blue: '#a8c7fa', green: '#81c995', yellow: '#fcad70', red: '#f28b82', slate: '#3c4043', deep: '#202124', mid: '#5f6368', skin: '#f6c7a8', skin2: '#c98d6a' }
 
 function Sparkle({ x, y, s = 1, d = 0 }) {
   return (
@@ -19,7 +19,7 @@ function Sparkle({ x, y, s = 1, d = 0 }) {
 export function DoodleCall({ className = '' }) {
   return (
     <svg className={`doodle ${className}`} viewBox="0 0 360 260" role="img" aria-label="Two people on a video call">
-      <path d="M40 150 C30 90 90 30 170 36 C260 42 330 80 322 150 C316 212 250 238 176 236 C100 234 48 206 40 150 Z" fill="#2d2e31" />
+      <path d="M40 150 C30 90 90 30 170 36 C260 42 330 80 322 150 C316 212 250 238 176 236 C100 234 48 206 40 150 Z" fill="var(--surface)" />
       <path d="M22 236 C80 230 140 238 200 233 C250 229 300 236 340 232" {...INK} strokeWidth={2.5} fill="none" opacity=".6" />
       {/* plant */}
       <g className="dd-sway" style={{ transformOrigin: '36px 196px' }}>
@@ -72,7 +72,7 @@ export function DoodleCall({ className = '' }) {
 export function DoodleCalendar({ className = '' }) {
   return (
     <svg className={`doodle ${className}`} viewBox="0 0 360 260" role="img" aria-label="A calendar with a date circled">
-      <path d="M58 136 C50 70 120 28 196 34 C280 40 330 96 318 156 C306 214 240 238 168 234 C100 230 64 196 58 136 Z" fill="#2d2e31" />
+      <path d="M58 136 C50 70 120 28 196 34 C280 40 330 96 318 156 C306 214 240 238 168 234 C100 230 64 196 58 136 Z" fill="var(--surface)" />
       <path d="M22 236 C80 231 140 238 200 233 C250 229 300 236 340 232" {...INK} strokeWidth={2.5} fill="none" opacity=".6" />
       <g className="dd-bob" style={{ animationDuration: '5s' }}>
         <rect x="70" y="52" width="180" height="168" rx="14" fill={C.deep} {...INK} />
@@ -108,7 +108,7 @@ export function DoodleCalendar({ className = '' }) {
 export function DoodleLink({ className = '' }) {
   return (
     <svg className={`doodle ${className}`} viewBox="0 0 360 260" role="img" aria-label="A meeting link being shared">
-      <path d="M44 142 C40 78 110 34 188 38 C270 42 328 92 320 150 C312 210 246 236 172 234 C96 232 48 200 44 142 Z" fill="#2d2e31" />
+      <path d="M44 142 C40 78 110 34 188 38 C270 42 328 92 320 150 C312 210 246 236 172 234 C96 232 48 200 44 142 Z" fill="var(--surface)" />
       <path className="dd-dash" d="M40 214 C90 214 110 150 160 156 C214 162 220 92 286 70" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeDasharray="2 10" opacity=".75" />
       <g className="dd-fly" style={{ transformOrigin: '290px 66px' }}>
         <path d="M262 78 L326 42 L300 96 L288 80 Z" fill={C.blue} {...INK} strokeWidth={2.5} />
@@ -139,7 +139,7 @@ export function DoodleLink({ className = '' }) {
 export function DoodleChat({ className = '' }) {
   return (
     <svg className={`doodle ${className}`} viewBox="0 0 320 220" role="img" aria-label="Chat bubbles">
-      <path d="M36 118 C30 62 90 22 160 26 C236 30 290 70 284 124 C278 180 222 204 156 202 C92 200 42 172 36 118 Z" fill="#2d2e31" />
+      <path d="M36 118 C30 62 90 22 160 26 C236 30 290 70 284 124 C278 180 222 204 156 202 C92 200 42 172 36 118 Z" fill="var(--surface)" />
       <g className="dd-float">
         <path d="M54 52 H178 A18 18 0 0 1 196 70 V114 A18 18 0 0 1 178 132 H96 L74 150 L78 132 H54 A18 18 0 0 1 36 114 V70 A18 18 0 0 1 54 52 Z" fill={C.slate} {...INK} />
         <path d="M60 78 H172 M60 96 H150 M60 114 H120" {...INK} strokeWidth={4} opacity=".55" />
@@ -160,7 +160,7 @@ export function DoodleChat({ className = '' }) {
 export function DoodleFree({ className = '' }) {
   return (
     <svg className={`doodle ${className}`} viewBox="0 0 320 220" role="img" aria-label="A free day with a cup of coffee">
-      <path d="M40 120 C34 66 92 26 160 30 C232 34 286 74 280 126 C274 180 218 204 156 202 C94 200 46 172 40 120 Z" fill="#2d2e31" />
+      <path d="M40 120 C34 66 92 26 160 30 C232 34 286 74 280 126 C274 180 218 204 156 202 C94 200 46 172 40 120 Z" fill="var(--surface)" />
       <path d="M20 200 C80 195 140 202 200 197 C240 194 280 199 304 196" {...INK} strokeWidth={2.5} fill="none" opacity=".6" />
       {[0, 1, 2].map((i) => (
         <path key={i} className="dd-steam" style={{ animationDelay: `${i * .7}s` }} d={`M${136 + i * 18} 96 C${128 + i * 18} 84 ${144 + i * 18} 76 ${136 + i * 18} 62`} {...INK} strokeWidth={2.5} fill="none" />

@@ -1,17 +1,8 @@
-/** Caracal brand logo (company, unchanged) followed by "| Connect". `text={false}` shows the Caracal emblem only. */
+/** The Caracal emblem: the app's only brand mark (the CARACAL wordmark is not used in the app). */
 export function Emblem({ size = 32, className = '' }) {
-  return <img className={`emblem ${className}`} src="/brand/emblem.png" alt="Caracal" height={size} style={{ height: size, width: 'auto' }} />
+  return <img className={`emblem ${className}`} src="/brand/emblem.png" alt="Caracal Connect" height={size} style={{ height: size }} draggable={false} />
 }
 
-export default function Logo({ size = 30, text = true, product = true }) {
-  if (!text) return <span className="logo"><Emblem size={size} /></span>
-  return (
-    <span className="logo" style={{ '--logo-h': `${size}px` }}>
-      <span className="logo-stack">
-        <img className="logo-img light" src="/brand/logo.png" alt="Caracal" />
-        <img className="logo-img dark" src="/brand/logo-dark.png" alt="" aria-hidden="true" />
-        {product && <span className="logo-product">Connect</span>}
-      </span>
-    </span>
-  )
+export default function Logo({ size = 30 }) {
+  return <span className="brand"><Emblem size={size} /></span>
 }

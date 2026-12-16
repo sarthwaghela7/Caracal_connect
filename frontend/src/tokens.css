@@ -1,0 +1,190 @@
+/* =====================================================================
+   Caracal Connect: design tokens
+   Two themes, chosen by data-theme on <html> (see src/theme.js).
+   Any element can carry data-theme to pin its subtree to one theme:
+   the call room is always dark, like Google Meet.
+   Blue = action, red = mute / leave / errors, green = live.
+   ===================================================================== */
+
+:root, [data-theme='light'] {
+  color-scheme: light;
+  /* surfaces, back to front */
+  --shell: #f8fafd;          /* app background behind the nav and panels */
+  --bg: #ffffff;             /* main panel */
+  --panel: #ffffff;
+  --surface: #f0f4f9;        /* cards and rows on the panel */
+  --fill-1: #e9eef6;         /* inputs, chips */
+  --fill-2: #f8fafd;         /* faint wells */
+  --surface-2: #dde3ea;      /* pressed / selected wells */
+  --elev: #ffffff;           /* menus, dialogs, popovers */
+  --stage: #3c4043;          /* video tiles */
+  --stage-hover: #474a4d;
+  --hover: rgba(31, 31, 31, .08);
+  --press: rgba(31, 31, 31, .12);
+  --scrim: rgba(0, 0, 0, .32);
+
+  /* lines */
+  --line: #e1e3e1;
+  --border: #e1e3e1;
+  --line-strong: #747775;
+  --line-accent: #a8c7fa;
+
+  /* text */
+  --text: #1f1f1f;
+  --ink: #1f1f1f;
+  --text-2: #444746;
+  --muted: #5f6368;
+  --faint: #80868b;
+  --on-stage: #ffffff;       /* text over video */
+
+  /* action */
+  --accent: #0b57d0;
+  --accent-strong: #0842a0;
+  --accent-hover: #1a63d8;
+  --accent-text: #0b57d0;
+  --accent-ink: #0b57d0;
+  --on-accent: #ffffff;
+  --accent-soft: #d3e3fd;
+  --accent-2: #e37400;       /* stars, "fair" quality */
+  --nav-bg: #d3e3fd;         /* selected nav item / chip */
+  --nav-ink: #041e49;
+  --tint: rgba(11, 87, 208, .06);
+  --tint-2: rgba(11, 87, 208, .18);
+  --mark: rgba(251, 188, 4, .35);
+  --grad: var(--accent);
+  --btn-shadow: none;
+
+  /* chat */
+  --wall: #f0f4f9;
+  --bubble: #ffffff;
+  --bubble-shadow: 0 1px .5px rgba(0, 0, 0, .13);
+  --mine: #d3e3fd; --mine-line: #a8c7fa; --on-mine: #041e49;
+  --meta: rgba(31, 31, 31, .55);
+  --meta-mine: rgba(4, 30, 73, .6);
+  --quote-bg: rgba(0, 0, 0, .05);
+  --brown: #5f6368;
+
+  /* states */
+  --ok: #146c2e; --ok-bg: #c4eed0; --ok-ink: #0d652d; --ok-line: #6dd58c; --on-ok: #ffffff;
+  --danger: #b3261e; --danger-bg: #fce8e6; --danger-line: #f6aea9;
+  --red: #dc362e; --red-hover: #c5221f;
+  --switch: #c4c7c5; --switch-knob: #ffffff;
+
+  /* inverse (tooltips, snackbars) */
+  --inverse: #303030; --on-inverse: #f2f2f2;
+  --toast: #303030;
+
+  /* shape and depth */
+  --radius: 12px;
+  --shadow: none;
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, .3), 0 2px 6px 2px rgba(0, 0, 0, .15);
+  --shadow-lg: 0 4px 8px 3px rgba(0, 0, 0, .15), 0 1px 3px rgba(0, 0, 0, .3);
+
+  /* type */
+  --display: 'Google Sans', 'Product Sans', Roboto, system-ui, sans-serif;
+  --mono: 'Roboto Mono', ui-monospace, Menlo, monospace;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --shell: #131314;
+  --bg: #1e1f20;
+  --panel: #1e1f20;
+  --surface: #282a2c;
+  --fill-1: #333537;
+  --fill-2: #232425;
+  --surface-2: #3c4043;
+  --elev: #2b2c2f;
+  --stage: #3c4043;
+  --stage-hover: #474a4d;
+  --hover: rgba(227, 227, 227, .08);
+  --press: rgba(227, 227, 227, .12);
+  --scrim: rgba(0, 0, 0, .6);
+
+  --line: #3c4043;
+  --border: #3c4043;
+  --line-strong: #8e918f;
+  --line-accent: #0842a0;
+
+  --text: #e3e3e3;
+  --ink: #e3e3e3;
+  --text-2: #c4c7c5;
+  --muted: #9aa0a6;
+  --faint: #80868b;
+  --on-stage: #ffffff;
+
+  --accent: #a8c7fa;
+  --accent-strong: #d3e3fd;
+  --accent-hover: #bad3fb;
+  --accent-text: #a8c7fa;
+  --accent-ink: #a8c7fa;
+  --on-accent: #062e6f;
+  --accent-soft: #004a77;
+  --accent-2: #fdd663;
+  --nav-bg: #004a77;
+  --nav-ink: #c2e7ff;
+  --tint: rgba(168, 199, 250, .08);
+  --tint-2: rgba(168, 199, 250, .24);
+  --mark: rgba(253, 214, 99, .3);
+
+  --wall: #18191a;
+  --bubble: #303134;
+  --bubble-shadow: 0 1px .5px rgba(0, 0, 0, .3);
+  --mine: #004a77; --mine-line: #004a77; --on-mine: #e3e3e3;
+  --meta: rgba(227, 227, 227, .6);
+  --meta-mine: rgba(194, 231, 255, .7);
+  --quote-bg: rgba(0, 0, 0, .22);
+  --brown: #9aa0a6;
+
+  --ok: #6dd58c; --ok-bg: rgba(109, 213, 140, .16); --ok-ink: #6dd58c; --ok-line: rgba(109, 213, 140, .4); --on-ok: #0a3818;
+  --danger: #f2b8b5; --danger-bg: rgba(242, 184, 181, .14); --danger-line: rgba(242, 184, 181, .4);
+  --red: #dc362e; --red-hover: #e4554e;
+  --switch: #5f6368; --switch-knob: #e3e3e3;
+
+  --inverse: #e3e3e3; --on-inverse: #1f1f1f;
+  --toast: #e3e3e3;
+
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, .3), 0 2px 6px 2px rgba(0, 0, 0, .2);
+  --shadow-lg: 0 4px 8px 3px rgba(0, 0, 0, .2), 0 1px 3px rgba(0, 0, 0, .4);
+}
+
+/* The call room keeps Meet's warmer greys. */
+.room[data-theme='dark'] { --bg: #202124; --shell: #202124; }
+
+/* ---------- base ---------- */
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+html, body { background: var(--shell); }
+body {
+  font-family: Roboto, 'Google Sans Text', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 14px; line-height: 1.45; letter-spacing: .01em; color: var(--text);
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+  transition: background-color .2s;
+}
+h1, h2, h3, h4 { margin: 0; font-family: var(--display); color: var(--text); font-weight: 400; letter-spacing: 0; }
+h2 { font-size: 1.375rem; } h3 { font-size: 1.125rem; font-weight: 500; }
+p { margin: 0; }
+::selection { background: var(--accent-soft); color: inherit; }
+* { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-track { background: transparent; }
+.mono, kbd, code { font-family: var(--mono); letter-spacing: 0; }
+
+/* ---------- utilities ---------- */
+.muted { color: var(--muted); }
+.small { font-size: .8rem; letter-spacing: .02em; }
+.accent { color: var(--accent); }
+.error { color: var(--danger); font-size: .9rem; }
+.danger { color: var(--danger); }
+.hand-color { color: var(--accent-2); }
+.row { display: flex; align-items: center; gap: .75rem; } .row.end { justify-content: flex-end; } .row.between { justify-content: space-between; }
+.grow { flex: 1; min-width: 0; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
+.center { min-height: 100%; display: grid; place-items: center; padding: 1rem; background: var(--shell); }
+.center-text { text-align: center; padding: 1.5rem .5rem; }
+.only-mobile { display: none !important; }
+mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1px; }
+@keyframes pop { from { opacity: 0; transform: translateY(-6px); } }
+@keyframes spin { to { transform: rotate(360deg); } }

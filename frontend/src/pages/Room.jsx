@@ -9,7 +9,8 @@ import {
 import { api, getToken } from '../api.js'
 import { useAuth } from '../App.jsx'
 import Tile, { Avatar } from '../components/Tile.jsx'
-import Logo from '../components/Logo.jsx'
+import { Emblem } from '../components/Logo.jsx'
+import { useTheme } from '../theme.js'
 import Quality from '../components/Quality.jsx'
 import Settings from '../components/Settings.jsx'
 import { useGrid, useSize } from '../meet/layout.js'
@@ -162,6 +163,7 @@ export default function Room() {
   const [modal, setModal] = useState(null) // settings | shortcuts | null
   const [pinned, setPinned] = useState(null)
   const [panel, setPanel] = useState(null) // chat | people | null
+  const [, appTheme] = useTheme() // the room is always dark; its side panel follows the app theme, like Meet
   const [messages, setMessages] = useState([])
   const [unread, setUnread] = useState(0)
   const [draft, setDraft] = useState('')
@@ -515,7 +517,7 @@ export default function Room() {
     }[phase]
     return (
       <div className="center"><div className="card auth">
-        <Logo size={34} />
+        <Emblem size={36} />
         <h2>{msg[0]}</h2>{msg[1] && <p className="muted">{msg[1]}</p>}
         <div className="row">
           <button className="btn primary" onClick={() => nav('/')}>Return home</button>
@@ -531,7 +533,7 @@ export default function Room() {
     const hostView = room && room.host_id === user.id
     return (
       <div className="prejoin-page">
-        <header className="topbar"><Logo /></header>
+        <header className="topbar"><Emblem size={32} /></header>
         <div className="prejoin">
           <div className="prejoin-video">
             {media.stream && media.video ? <Preview stream={media.stream} mirror={media.facing === 'user'} /> : (
@@ -580,12 +582,12 @@ export default function Room() {
   const strip = layoutPeople.filter((p) => p.id !== mainP.id)
 
   return (
-    <div className="room">
+    <div className="room" data-theme="dark">
       {others.map((p) => <RemoteAudio key={p.id} stream={p.stream} sinkId={media.selected.audiooutput} />)}
 
       <header className="room-head">
         <div className="row ellipsis">
-          <Logo size={24} text={false} />
+          <Emblem size={26} />
           <b className="ellipsis">{room?.title || code}</b>
           {joinedAt && <span className="pill">{fmtDuration(now - joinedAt)}</span>}
         </div>
@@ -635,7 +637,7 @@ export default function Room() {
         </div>
 
         {panel && (
-          <aside className="panel">
+          <aside className="panel" data-theme={appTheme}>
             <div className="panel-head">
               <b>{panel === 'chat' ? 'In-call messages' : 'People'}</b>
               <button className="icon-btn" onClick={() => setPanel(null)}><X size={18} /></button>

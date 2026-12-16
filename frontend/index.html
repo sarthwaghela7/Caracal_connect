@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" style="background:#202124;color-scheme:dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -9,8 +9,18 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#202124" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f8fafd" />
+    <script>
+      // Apply the saved appearance before the first paint (src/theme.js keeps it in sync afterwards).
+      (function () {
+        var t; try { t = localStorage.getItem('theme') } catch (e) {}
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        var r = document.documentElement; r.dataset.theme = t; r.style.colorScheme = t
+        r.style.background = t === 'dark' ? '#131314' : '#f8fafd'
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', t === 'dark' ? '#131314' : '#f8fafd')
+      })()
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet" />

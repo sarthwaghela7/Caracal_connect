@@ -32,8 +32,8 @@
   border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: pointer; user-select: none; }
 .cl-cell:nth-child(7n+1) { border-left: 0; }
 .cl-cell:nth-last-child(-n+7) { border-bottom: 0; }
-.cl-cell:hover { background: rgba(232, 234, 237, .03); }
-.cl-cell.sel { background: rgba(253, 226, 147, .06); }
+.cl-cell:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.cl-cell.sel { background: var(--tint); }
 .cl-cell-head { display: flex; align-items: center; justify-content: center; min-height: 28px; position: relative; }
 .cl-num { min-width: 26px; height: 26px; padding: 0 .35rem; display: inline-grid; place-items: center; border-radius: 999px; font-family: var(--display);
   font-size: .78rem; font-weight: 500; color: var(--text); white-space: nowrap; }
@@ -67,7 +67,7 @@
 .cl-wh:hover b { background: var(--hover); }
 .cl-wh.today small { color: var(--accent); }
 .cl-wh.today b { background: var(--accent); color: var(--on-accent); }
-.cl-wh.sel:not(.today) b { background: var(--accent-soft); color: #feefc3; }
+.cl-wh.sel:not(.today) b { background: var(--accent-soft); color: var(--nav-ink); }
 .cl-week-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .cl-week-grid { position: relative; display: grid; grid-template-columns: 64px repeat(var(--cols, 7), minmax(0, 1fr));
   background-image: repeating-linear-gradient(to bottom, var(--line) 0 1px, transparent 1px var(--hour));
@@ -78,13 +78,13 @@
 .cl-col.past { cursor: default; }
 .cl-wev { position: absolute; display: flex; flex-direction: column; gap: 0; padding: 3px 8px; border: 0; border-radius: 4px; overflow: hidden; text-align: left; cursor: pointer;
   font: inherit; background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 1px var(--bg); z-index: 1; }
-.cl-wev:hover { background: #feefc3; z-index: 2; box-shadow: 0 0 0 1px var(--bg), 0 2px 6px rgba(0,0,0,.4); }
+.cl-wev:hover { background: var(--accent-hover); z-index: 2; box-shadow: 0 0 0 1px var(--bg), var(--shadow-pop); }
 .cl-wev b { font-size: .75rem; font-weight: 500; line-height: 1.25; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .cl-wev span { font-size: .7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cl-wev.short { flex-direction: row; align-items: center; gap: .4rem; padding-top: 0; padding-bottom: 0; }
 .cl-wev.short b { -webkit-line-clamp: 1; }
-.cl-wev.live { background: var(--ok); color: #202124; }
-.cl-wev.done { background: #4d4733; color: #bdc8dc; }
+.cl-wev.live { background: var(--ok); color: var(--on-ok); }
+.cl-wev.done { background: var(--surface-2); color: var(--text-2); }
 .cl-now { position: absolute; left: -1px; right: 0; height: 2px; background: var(--red); pointer-events: none; z-index: 3; }
 .cl-now::before { content: ''; position: absolute; left: -6px; top: -5px; width: 12px; height: 12px; border-radius: 50%; background: var(--red); }
 
@@ -160,3 +160,31 @@
   .sched-grid { grid-template-columns: 1fr 1fr; }
   .sched-grid > :last-child { grid-column: 1 / -1; }
 }
+
+/* meeting guests (schedule modal) */
+.invitees { display: grid; gap: .3rem; }
+.invite-box { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 44px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--muted); }
+.invite-box:focus-within { border-color: var(--accent); }
+.invite-box.bad { border-color: var(--danger); }
+.invite-box input { flex: 1; min-width: 160px; border: 0 !important; padding: 4px 0; background: transparent; color: var(--text); font: inherit; font-size: .9rem; outline: none; box-shadow: none !important; }
+.invite-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border: 1px solid var(--line-strong); border-radius: 999px; color: var(--text); font-size: .82rem; }
+.invite-chip i { font-style: normal; font-size: .7rem; color: var(--muted); }
+.invite-chip.accepted { border-color: var(--ok); } .invite-chip.accepted i { color: var(--ok); }
+.invite-chip.declined { opacity: .6; text-decoration: line-through; }
+.invite-chip button { display: grid; place-items: center; padding: 2px; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.invite-chip button:hover { background: var(--hover); color: var(--text); }
+.invite-sugg { top: calc(100% + 4px); left: 0; right: 0; }
+.invite-sugg button { display: grid !important; gap: 1px; text-align: left; }
+.invite-sugg small { color: var(--muted); }
+
+/* public invite page */
+.invite-card { display: grid; gap: 1rem; width: min(480px, 92vw); }
+.invite-card h2 { margin: 0; }
+.invite-when { display: grid; gap: .4rem; color: var(--text-2); }
+.invite-when span { display: inline-flex; align-items: center; gap: .5rem; }
+.invite-notes { margin: 0; white-space: pre-wrap; color: var(--text-2); }
+.invite-rsvp { display: flex; align-items: center; gap: .5rem; padding: .7rem 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.invite-rsvp .muted { margin-right: auto; }
+.invite-add { display: grid; gap: .6rem; }
+.invite-cals { display: flex; flex-wrap: wrap; gap: .5rem; }
+.invite-cals .btn { text-decoration: none; }

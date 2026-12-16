@@ -47,7 +47,7 @@ function parseFor(col, s) {
 
 // ---------- small building blocks ----------
 function Chip({ opt }) {
-  return opt ? <span className={`tk-chip c-${opt.color}`}>{opt.label}</span> : null
+  return opt ? <span className={`tk-chip c-${opt.color}`} title={opt.label}><span className="tk-chip-t">{opt.label}</span></span> : null
 }
 
 function CellView({ col, v, canEdit, onToggle }) {

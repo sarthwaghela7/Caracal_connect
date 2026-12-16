@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth } from '../App.jsx'
-import Logo from '../components/Logo.jsx'
+import { Emblem } from '../components/Logo.jsx'
+import { ThemeToggle } from '../components/ThemeToggle.jsx'
 import { DoodleCall } from '../components/Doodles.jsx'
 
 function Field({ label, aside, ...props }) {
@@ -36,7 +37,7 @@ export default function Auth({ mode = 'login' }) {
 
   return (
     <div className="lg-page">
-      <header className="lg-top"><Logo size={30} /></header>
+      <header className="lg-top"><Emblem size={32} /><ThemeToggle /></header>
 
       <main className="lg-main">
         <form className="lg-form" onSubmit={submit} key={mode}>
