@@ -62,3 +62,20 @@ Notes
 - **Single app instance**: meeting/lobby/presence state is in memory, so the app runs one worker by design.
 - **Uploads** are limited to 25 MB each.
 - **Moving old data**: if you have an existing `connect.db` and `uploads/`, put them in `data/` before the first start. Missing columns are added automatically on boot.
+
+## Meeting invites by email
+
+Add guests' emails when scheduling a meeting. Each guest gets a standard calendar invite (`.ics`, METHOD:REQUEST). Gmail, Outlook and Apple Mail show Accept/Decline on it and add it to the guest's calendar. Edits send an update and deleting a meeting sends a cancellation. The email also links to `/invite/<token>`, a page where anyone (no account needed) can accept, decline, or add the meeting to Google, Outlook or Apple Calendar.
+
+To send these emails, put SMTP settings in `.env` and restart the app:
+
+```
+SMTP_HOST=smtp.gmail.com      # or smtp.resend.com, smtp.sendgrid.net, ...
+SMTP_PORT=587                 # 465 for SSL
+SMTP_USER=you@gmail.com
+SMTP_PASS=app-password
+SMTP_FROM=you@gmail.com       # optional, defaults to SMTP_USER
+APP_URL=https://your-domain   # optional, base for links in emails
+```
+
+Without SMTP, invites are still created and invitees who have a Connect account see them in their calendar, but no email goes out.

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api.js'
-import { Calendar, ChevronDown, ChevronLeft, ChevronRight, Clock, X } from '../icons.jsx'
+import { Calendar, ChevronDown, ChevronLeft, ChevronRight, Clock, UserPlus, X } from '../icons.jsx'
 
 export const linkFor = (code) => `${location.origin}/room/${code}`
 export const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
@@ -101,6 +101,58 @@ const TIMES = Array.from({ length: 96 }, (_, i) => {
 })
 const DURATIONS = [15, 30, 45, 60, 90, 120].map((m) => ({ value: m, label: m < 60 ? `${m} min` : `${m / 60} hr${m > 60 ? 's' : ''}` }))
 
+const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const STATUS_LABEL = { accepted: 'Accepted', declined: 'Declined', pending: 'Invited' }
+export const tz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone } catch { return '' } }
+
+/** Email chips: type any address (Enter, comma or space adds it) or pick a Connect user from suggestions. */
+function Invitees({ value, onChange, statuses }) {
+  const [q, setQ] = useState('')
+  const [sugg, setSugg] = useState([])
+  const [bad, setBad] = useState(false)
+  useEffect(() => {
+    const t = q.trim()
+    if (t.length < 2) return setSugg([])
+    const id = setTimeout(() => api(`/users/search?q=${encodeURIComponent(t)}`).then((r) => setSugg(r.slice(0, 5))).catch(() => {}), 200)
+    return () => clearTimeout(id)
+  }, [q])
+  const add = (raw) => {
+    const parts = raw.split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean)
+    if (!parts.length) return true
+    if (parts.some((x) => !EMAIL.test(x))) { setBad(true); return false }
+    onChange([...value, ...parts.filter((x) => !value.includes(x))]); setQ(''); setSugg([]); setBad(false)
+    return true
+  }
+  const key = (e) => {
+    if (['Enter', ',', ' ', 'Tab'].includes(e.key) && q.trim()) { if (e.key !== 'Tab' || EMAIL.test(q.trim())) { e.preventDefault(); add(q) } }
+    else if (e.key === 'Backspace' && !q && value.length) onChange(value.slice(0, -1))
+  }
+  return (
+    <div className="invitees">
+      <span className="pick-label">Guests</span>
+      <div className={`invite-box ${bad ? 'bad' : ''}`}>
+        <UserPlus size={17} />
+        {value.map((e) => (
+          <span key={e} className={`invite-chip ${statuses[e] || ''}`} title={STATUS_LABEL[statuses[e]] || 'Will be invited'}>
+            {e}{statuses[e] && <i>{STATUS_LABEL[statuses[e]]}</i>}
+            <button type="button" aria-label={`Remove ${e}`} onClick={() => onChange(value.filter((x) => x !== e))}><X size={13} /></button>
+          </span>
+        ))}
+        <input value={q} placeholder={value.length ? '' : 'Add guests by email'} onChange={(e) => { setQ(e.target.value); setBad(false) }}
+          onKeyDown={key} onBlur={() => q.trim() && add(q)} onPaste={(e) => { const t = e.clipboardData.getData('text'); if (/[\s,;]/.test(t)) { e.preventDefault(); add(t) } }} />
+        {sugg.length > 0 && (
+          <div className="pick-pop invite-sugg">
+            {sugg.filter((u) => !value.includes(u.email)).map((u) => (
+              <button type="button" key={u.id} onMouseDown={(e) => { e.preventDefault(); add(u.email) }}><b>{u.name}</b><small>{u.email}</small></button>
+            ))}
+          </div>
+        )}
+      </div>
+      {bad && <p className="error small">Enter a valid email address</p>}
+    </div>
+  )
+}
+
 /** Create or edit a scheduled meeting. */
 /** Small confirmation banner that survives the modal closing. */
 export function flashToast(text) {
@@ -118,16 +170,20 @@ export function ScheduleModal({ day, room, onClose, onSaved }) {
   const [time, setTime] = useState(() => { const d = new Date(init); d.setMinutes(Math.round(d.getMinutes() / 15) * 15, 0, 0); return timeVal(d) })
   const [duration, setDuration] = useState(room?.duration || 30)
   const [notes, setNotes] = useState(room?.notes || '')
+  const [guests, setGuests] = useState(() => (room?.invitees || []).map((i) => i.email))
+  const statuses = Object.fromEntries((room?.invitees || []).map((i) => [i.email, i.status]))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setError('')
     const starts_at = new Date(`${date}T${time}`).getTime() / 1000
-    const body = { title, starts_at, duration: Number(duration), notes }
+    const body = { title, starts_at, duration: Number(duration), notes, invitees: guests, tz: tz() }
     try {
       const r = room ? await api(`/rooms/${room.code}`, { method: 'PATCH', body }) : await api('/rooms', { method: 'POST', body })
-      flashToast(room ? `Meeting updated: ${r.title}` : `Meeting scheduled: ${r.title}`)
+      const n = r.invitees?.length || 0
+      const sent = n ? (r.emailed ? ` · invites emailed to ${n}` : ' · email not set up, share the invite links') : ''
+      flashToast((room ? `Meeting updated: ${r.title}` : `Meeting scheduled: ${r.title}`) + sent)
       onSaved(r)
     } catch (err) { setError(err.message); setBusy(false) }
   }
@@ -143,6 +199,7 @@ export function ScheduleModal({ day, room, onClose, onSaved }) {
           <Pick icon={Clock} label="Time" value={time} options={TIMES} onChange={setTime} />
           <Pick label="Duration" value={Number(duration)} options={DURATIONS} onChange={setDuration} />
         </div>
+        <Invitees value={guests} onChange={setGuests} statuses={statuses} />
         <textarea placeholder="Notes or agenda (optional)" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
         {error && <p className="error small">{error}</p>}
         <div className="row end sched-actions">

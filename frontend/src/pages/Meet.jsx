@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { CalendarDots, CalendarPlus, Check, ChevronLeft, ChevronRight, Copy, Keyboard, Link2, NewVideo, Pencil, Plus, Video, X } from '../icons.jsx'
 import { api } from '../api.js'
 import { DoodleCalendar, DoodleCall, DoodleFree, DoodleLink } from '../components/Doodles.jsx'
-import { addDays, fmtTime, linkFor, onDay, roomEnd, roomStart, sameDay, ScheduleModal, startOfDay } from '../meet/schedule.jsx'
+import { addDays, fmtTime, linkFor, onDay, roomEnd, roomStart, sameDay, ScheduleModal, startOfDay, tz } from '../meet/schedule.jsx'
 
 const CODE = /[a-z]{3}-[a-z]{4}-[a-z]{3}/
 
@@ -33,6 +33,9 @@ export function MeetingRow({ m, onEdit, onRemove, compact }) {
           {live && <span className="status live">Live</span>}
           {soon && <span className="status soon">Starting soon</span>}
           {m.guest && <span className="status next">{live ? 'You left' : 'Attended'}</span>}
+          {m.invited && <span className={`status ${m.invite_status === 'accepted' ? 'next' : 'soon'}`}>{m.invite_status === 'accepted' ? `From ${m.host_name}` : `Invite from ${m.host_name}`}</span>}
+          {!m.invited && m.invitees?.length > 0 && <span className="status next" title={m.invitees.map((i) => `${i.email}: ${i.status}`).join('\n')}>
+            {m.invitees.filter((i) => i.status === 'accepted').length}/{m.invitees.length} accepted</span>}
         </div>
         <div className="mrow-sub ellipsis">
           {scheduled ? `${fmtTime(roomStart(m))} – ${fmtTime(roomEnd(m))}` : m.created_at ? `Started ${fmtTime(roomStart(m))}` : 'Any time'}
@@ -41,8 +44,9 @@ export function MeetingRow({ m, onEdit, onRemove, compact }) {
       </div>
       <div className="mrow-actions">
         <button className="icon-btn" data-tip={copied ? 'Copied' : 'Copy link'} aria-label="Copy link" onClick={copy}>{copied ? <Check size={20} /> : <Copy size={20} />}</button>
-        {onEdit && scheduled && !m.guest && <button className="icon-btn" data-tip="Edit" aria-label="Edit" onClick={() => onEdit(m)}><Pencil size={20} /></button>}
-        {onRemove && !m.guest && <button className="icon-btn" data-tip="Remove" aria-label="Remove" onClick={() => onRemove(m.code)}><X size={20} /></button>}
+        {m.invited && m.invite_status !== 'accepted' && <button className="btn small" onClick={() => nav(`/invite/${m.invite_token}`)}>Respond</button>}
+        {onEdit && scheduled && !m.guest && !m.invited && <button className="icon-btn" data-tip="Edit" aria-label="Edit" onClick={() => onEdit(m)}><Pencil size={20} /></button>}
+        {onRemove && !m.guest && !m.invited && <button className="icon-btn" data-tip="Remove" aria-label="Remove" onClick={() => onRemove(m.code)}><X size={20} /></button>}
         <button className={`btn small ${live || soon ? 'primary' : ''}`} onClick={() => nav(`/room/${m.code}`)}>{m.guest ? 'Join again' : 'Join'}</button>
       </div>
     </div>
@@ -133,7 +137,7 @@ export default function Meet() {
   }
   const remove = async (c) => {
     if (!confirm('Remove this meeting? Its link will stop working.')) return
-    try { await api(`/rooms/${c}`, { method: 'DELETE' }); setRooms((rs) => rs.filter((r) => r.code !== c)) } catch (e) { setError(e.message) }
+    try { await api(`/rooms/${c}?tz=${encodeURIComponent(tz())}`, { method: 'DELETE' }); setRooms((rs) => rs.filter((r) => r.code !== c)) } catch (e) { setError(e.message) }
   }
   const copy = async (c) => { await navigator.clipboard.writeText(linkFor(c)); setCopied(c); setTimeout(() => setCopied(false), 1500) }
 
@@ -148,10 +152,6 @@ export default function Meet() {
 
   return (
     <div className="mh">
-      <header className="mh-top">
-        <span className="mh-time">{now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · {now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</span>
-      </header>
-
       <div className="mh-hero">
         <section className="mh-left">
           <h1>Meetings for everyone on your team</h1>

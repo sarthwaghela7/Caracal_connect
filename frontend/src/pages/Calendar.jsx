@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, Plus, X } from '../icons.jsx'
 import { DoodleFree } from '../components/Doodles.jsx'
 import { api } from '../api.js'
-import { addDays, fmtTime, onDay, roomEnd, roomStart, sameDay, ScheduleModal, startOfDay, startOfWeek } from '../meet/schedule.jsx'
+import { addDays, fmtTime, onDay, roomEnd, roomStart, sameDay, ScheduleModal, startOfDay, startOfWeek, tz } from '../meet/schedule.jsx'
 import { MeetingRow, useRooms } from './Meet.jsx'
 
 const HOUR = 56 // px per hour in week view
@@ -47,6 +48,8 @@ export default function Calendar() {
   const [day, setDay] = useState(today)
   const [rooms, setRooms, load] = useRooms()
   const [sched, setSched] = useState(null)
+  const nav = useNavigate()
+  const open = (m) => (m.invited ? nav(`/invite/${m.invite_token}`) : setSched({ room: m }))
   const [error, setError] = useState('')
   const [now, setNow] = useState(new Date())
   const scroller = useRef()
@@ -69,7 +72,7 @@ export default function Calendar() {
   const goToday = () => { setCursor(today); setDay(today) }
   const remove = async (c) => {
     if (!confirm('Remove this meeting? Its link will stop working.')) return
-    try { await api(`/rooms/${c}`, { method: 'DELETE' }); setRooms((rs) => rs.filter((r) => r.code !== c)) } catch (e) { setError(e.message) }
+    try { await api(`/rooms/${c}?tz=${encodeURIComponent(tz())}`, { method: 'DELETE' }); setRooms((rs) => rs.filter((r) => r.code !== c)) } catch (e) { setError(e.message) }
   }
   const saved = (r) => { setSched(null); load(); const d = startOfDay(roomStart(r)); setDay(d); setCursor(d) }
   const pickDay = (d) => { setDay(d); if (view === 'month' && d.getMonth() !== cursor.getMonth()) setCursor(new Date(d.getFullYear(), d.getMonth(), 1)) }
@@ -131,7 +134,7 @@ export default function Calendar() {
                       <div className="cl-evs">
                         {evs.slice(0, 2).map((m) => (
                           <button key={m.code} className={`cl-ev ${m.participants ? 'live' : ''} ${roomEnd(m) < now ? 'done' : ''}`} title={`${fmtTime(roomStart(m))} ${m.title}`}
-                            onClick={(e) => { e.stopPropagation(); setDay(d); setSched({ room: m }) }}>
+                            onClick={(e) => { e.stopPropagation(); setDay(d); open(m) }}>
                             <span className="cl-ev-time">{fmtTime(roomStart(m))}</span><span className="cl-ev-title">{m.title}</span>
                           </button>
                         ))}
@@ -171,7 +174,7 @@ export default function Calendar() {
                         return (
                           <button key={m.code} className={`cl-wev ${m.participants ? 'live' : ''} ${roomEnd(m) < now ? 'done' : ''} ${height < 40 ? 'short' : ''}`}
                             style={{ top: top + 1, height, left: `calc(${(col / cols) * 100}% + 3px)`, width: `calc(${100 / cols}% - 6px)` }}
-                            onClick={(e) => { e.stopPropagation(); setDay(d); setSched({ room: m }) }}>
+                            onClick={(e) => { e.stopPropagation(); setDay(d); open(m) }}>
                             <b>{m.title}</b><span>{fmtTime(s)} – {fmtTime(roomEnd(m))}</span>
                           </button>
                         )

@@ -22,12 +22,13 @@ from contextlib import contextmanager
 from urllib.parse import quote
 from typing import Any, Dict, List, Optional, Set
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, Request, File, Form, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import invites
 import livekit_token
 import storage
 
@@ -115,6 +116,15 @@ SCHEMA = [
         joined_at REAL NOT NULL,
         PRIMARY KEY (room_code, user_id))""",
     "CREATE INDEX IF NOT EXISTS idx_attendance_user ON attendance(user_id)",
+    """CREATE TABLE IF NOT EXISTS room_invites (
+        room_code TEXT NOT NULL REFERENCES rooms(code) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        token TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'pending',   -- pending | accepted | declined
+        invited_at REAL NOT NULL,
+        responded_at REAL,
+        PRIMARY KEY (room_code, email))""",
+    "CREATE INDEX IF NOT EXISTS idx_invites_email ON room_invites(email)",
     """CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY,
         kind TEXT NOT NULL DEFAULT 'dm',   -- dm | group
@@ -201,7 +211,8 @@ SCHEMA += [
 # Columns added after the first release; older database files get them on boot.
 MIGRATIONS = {"messages": [("reply_to", "INTEGER"), ("edited_at", "REAL"), ("deleted_at", "REAL"), ("meta", "TEXT")],
               "reads": [("last_delivered", "INTEGER NOT NULL DEFAULT 0")],
-              "tokens": [("kind", "TEXT NOT NULL DEFAULT 'session'")]}
+              "tokens": [("kind", "TEXT NOT NULL DEFAULT 'session'")],
+              "rooms": [("seq", "INTEGER NOT NULL DEFAULT 0")]}
 
 
 def init_db() -> None:
@@ -1082,6 +1093,8 @@ class RoomIn(BaseModel):
     starts_at: Optional[float] = None
     duration: int = 30
     notes: str = ""
+    invitees: List[str] = []
+    tz: str = ""
 
 
 class RoomPatch(BaseModel):
@@ -1089,6 +1102,8 @@ class RoomPatch(BaseModel):
     starts_at: Optional[float] = None
     duration: Optional[int] = None
     notes: Optional[str] = None
+    invitees: Optional[List[str]] = None
+    tz: str = ""
 
 ROOM_COLS = "code, title, host_id, created_at, starts_at, duration, notes"
 
@@ -1103,33 +1118,94 @@ def new_code() -> str:
     return "-".join("".join(secrets.choice(a) for _ in range(n)) for n in (3, 4, 3))
 
 
+def app_url(request: Request) -> str:
+    """Public base URL for links in emails: APP_URL if set, else what the browser used (Caddy forwards Host)."""
+    env = os.environ.get("APP_URL", "").rstrip("/")
+    if env:
+        return env
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    return f"{proto}://{request.headers.get('host') or request.url.netloc}"
+
+
+def clean_invitees(emails: List[str], host_email: str) -> List[str]:
+    out = []
+    for e in emails[:100]:
+        e = norm_email(e)
+        if e != host_email and e not in out:
+            out.append(e)
+    return out
+
+
+def room_invitees(c, code: str) -> List[dict]:
+    return [dict(r) for r in c.execute(
+        "SELECT email, status, token FROM room_invites WHERE room_code=? ORDER BY invited_at", (code,))]
+
+
+def sync_invites(c, room: dict, wanted: List[str], host: dict, base: str, bg: BackgroundTasks, changed: bool) -> None:
+    """Make the invite list match `wanted`: new people get an invite, removed people a cancellation,
+    and everyone already invited gets an update when the time or details changed."""
+    have = {r["email"]: r for r in room_invitees(c, room["code"])}
+    jobs = []
+    for e in wanted:
+        if e in have:
+            if changed:
+                jobs.append(("REQUEST", have[e]))
+        else:
+            inv = {"email": e, "token": secrets.token_urlsafe(18), "status": "pending"}
+            c.execute("INSERT INTO room_invites (room_code, email, token, status, invited_at) VALUES (?,?,?,?,?)",
+                      (room["code"], e, inv["token"], "pending", time.time()))
+            jobs.append(("REQUEST", inv))
+    for e, inv in have.items():
+        if e not in wanted:
+            c.execute("DELETE FROM room_invites WHERE room_code=? AND email=?", (room["code"], e))
+            jobs.append(("CANCEL", inv))
+    if room.get("starts_at"):
+        for method, inv in jobs:
+            bg.add_task(invites.send_invite, dict(room), host, inv, base, method)
+
+
 @app.post("/api/rooms")
-def create_room(body: RoomIn, user: dict = Depends(current_user)):
+def create_room(body: RoomIn, request: Request, bg: BackgroundTasks, user: dict = Depends(current_user)):
     no_guests(user)
     code = new_code()
     title = body.title.strip()[:100] or f"{user['name']}'s meeting"
+    wanted = clean_invitees(body.invitees, user["email"])
     with db() as c:
         c.execute("INSERT INTO rooms (code, title, host_id, created_at, starts_at, duration, notes) VALUES (?,?,?,?,?,?,?)",
                   (code, title, user["id"], time.time(), body.starts_at, max(5, min(body.duration, 600)), body.notes[:2000]))
-        row = c.execute(f"SELECT {ROOM_COLS} FROM rooms WHERE code=?", (code,)).fetchone()
-    return room_out(row)
+        row = c.execute(f"SELECT {ROOM_COLS}, seq FROM rooms WHERE code=?", (code,)).fetchone()
+        sync_invites(c, {**row, "tz": body.tz}, wanted, user, app_url(request), bg, False)
+        out = room_out(row)
+        out["invitees"] = room_invitees(c, code)
+    out["emailed"] = invites.enabled()
+    return out
 
 
 @app.patch("/api/rooms/{code}")
-def update_room(code: str, body: RoomPatch, user: dict = Depends(current_user)):
-    fields = {k: v for k, v in body.dict().items() if v is not None}
+def update_room(code: str, body: RoomPatch, request: Request, bg: BackgroundTasks, user: dict = Depends(current_user)):
+    fields = {k: v for k, v in body.dict().items() if v is not None and k not in ("invitees", "tz")}
     if "title" in fields:
         fields["title"] = fields["title"].strip()[:100] or "Meeting"
     if "duration" in fields:
         fields["duration"] = max(5, min(fields["duration"], 600))
     with db() as c:
-        if fields:
-            sets = ", ".join(f"{k}=?" for k in fields)
-            c.execute(f"UPDATE rooms SET {sets} WHERE code=? AND host_id=?", (*fields.values(), code, user["id"]))
-        row = c.execute(f"SELECT {ROOM_COLS} FROM rooms WHERE code=? AND host_id=?", (code, user["id"])).fetchone()
-    if not row:
-        raise HTTPException(404, "Meeting not found")
-    return room_out(row)
+        before = c.execute(f"SELECT {ROOM_COLS} FROM rooms WHERE code=? AND host_id=?", (code, user["id"])).fetchone()
+        if not before:
+            raise HTTPException(404, "Meeting not found")
+        changed = any(before[k] != v for k, v in fields.items())
+        if changed:
+            fields["seq"] = None
+            sets = ", ".join("seq=seq+1" if k == "seq" else f"{k}=?" for k in fields)
+            c.execute(f"UPDATE rooms SET {sets} WHERE code=? AND host_id=?",
+                      (*[v for k, v in fields.items() if k != "seq"], code, user["id"]))
+        row = c.execute(f"SELECT {ROOM_COLS}, seq FROM rooms WHERE code=?", (code,)).fetchone()
+        wanted = clean_invitees(body.invitees, user["email"]) if body.invitees is not None \
+            else [r["email"] for r in room_invitees(c, code)]
+        sync_invites(c, {**row, "tz": body.tz}, wanted, user, app_url(request), bg, changed)
+        out = room_out(row)
+        out["invitees"] = room_invitees(c, code)
+    out["emailed"] = invites.enabled()
+    return out
 
 
 @app.get("/api/rooms/{code}")
@@ -1145,11 +1221,16 @@ def get_room(code: str, user: dict = Depends(current_user)):
 
 
 @app.delete("/api/rooms/{code}")
-def delete_room(code: str, user: dict = Depends(current_user)):
+def delete_room(code: str, request: Request, bg: BackgroundTasks, tz: str = "", user: dict = Depends(current_user)):
     with db() as c:
-        cur = c.execute("DELETE FROM rooms WHERE code=? AND host_id=?", (code, user["id"]))
-    if not cur.rowcount:
-        raise HTTPException(404, "Meeting not found")
+        row = c.execute(f"SELECT {ROOM_COLS}, seq FROM rooms WHERE code=? AND host_id=?", (code, user["id"])).fetchone()
+        if not row:
+            raise HTTPException(404, "Meeting not found")
+        invs = room_invitees(c, code) if row["starts_at"] and row["starts_at"] + row["duration"] * 60 > time.time() else []
+        c.execute("DELETE FROM rooms WHERE code=?", (code,))
+    for inv in invs:  # tell invitees' calendars to drop it
+        if inv["status"] != "declined":
+            bg.add_task(invites.send_invite, {**row, "tz": tz}, user, inv, app_url(request), "CANCEL")
     return {"ok": True}
 
 
@@ -1161,6 +1242,21 @@ def my_rooms(user: dict = Depends(current_user)):
             (user["id"],),
         ).fetchall()
         out = [room_out(r) for r in rows]
+        codes = [r["code"] for r in out]
+        if codes:
+            by = {}
+            for i in c.execute(f"SELECT room_code, email, status, token FROM room_invites WHERE room_code IN ({','.join('?' * len(codes))}) "
+                               "ORDER BY invited_at", codes):
+                by.setdefault(i["room_code"], []).append({"email": i["email"], "status": i["status"], "token": i["token"]})
+            for r in out:
+                r["invitees"] = by.get(r["code"], [])
+        invited = c.execute(
+            "SELECT r.code, r.title, r.host_id, r.created_at, r.starts_at, r.duration, r.notes, i.status AS invite_status, "
+            "i.token AS invite_token, u.name AS host_name FROM room_invites i JOIN rooms r ON r.code=i.room_code "
+            "JOIN users u ON u.id=r.host_id WHERE i.email=? AND i.status!='declined' AND r.host_id!=?",
+            (user["email"], user["id"]),
+        ).fetchall()
+        inv_codes = {r["code"] for r in invited}
         # meetings I attended as a guest (live or already ended), most recent first
         att = c.execute(
             "SELECT r.code, r.title, r.host_id, r.created_at, r.starts_at, r.duration, r.notes, a.joined_at "
@@ -1172,9 +1268,54 @@ def my_rooms(user: dict = Depends(current_user)):
         for r in att:
             d = room_out(r)
             joined = d.pop("joined_at", None)
-            guest.append({**d, "guest": True, "created_at": joined or d["created_at"]})
-        out = guest + out
+            if d["code"] not in inv_codes:
+                guest.append({**d, "guest": True, "created_at": joined or d["created_at"]})
+        out = guest + [{**room_out(r), "invited": True} for r in invited] + out
     return out
+
+
+# ---------- meeting invites (public, by token: the invitee may not have an account) ----------
+def _invite(c, token: str):
+    row = c.execute(
+        "SELECT i.email, i.status, i.token, r.code, r.title, r.starts_at, r.duration, r.notes, r.seq, r.created_at, "
+        "u.name AS host_name, u.email AS host_email FROM room_invites i JOIN rooms r ON r.code=i.room_code "
+        "JOIN users u ON u.id=r.host_id WHERE i.token=?", (token,)).fetchone()
+    if not row:
+        raise HTTPException(404, "This invite was cancelled or doesn't exist")
+    return row
+
+
+@app.get("/api/invites/{token}")
+def get_invite(token: str, request: Request):
+    with db() as c:
+        r = _invite(c, token)
+    return {**dict(r), "link": f"{app_url(request)}/room/{r['code']}"}
+
+
+class InviteReply(BaseModel):
+    status: str
+
+
+@app.post("/api/invites/{token}")
+def reply_invite(token: str, body: InviteReply, request: Request, bg: BackgroundTasks):
+    if body.status not in ("accepted", "declined"):
+        raise HTTPException(400, "Status must be accepted or declined")
+    with db() as c:
+        r = _invite(c, token)
+        c.execute("UPDATE room_invites SET status=?, responded_at=? WHERE token=?", (body.status, time.time(), token))
+    if r["status"] != body.status:
+        bg.add_task(invites.notify_host, dict(r), body.status, app_url(request))
+    return {**dict(r), "status": body.status, "link": f"{app_url(request)}/room/{r['code']}"}
+
+
+@app.get("/api/invites/{token}/ics")
+def invite_ics(token: str, request: Request):
+    with db() as c:
+        r = _invite(c, token)
+    host = {"name": r["host_name"], "email": r["host_email"]}
+    body = invites.build_ics(dict(r), host, dict(r), app_url(request), "PUBLISH")
+    return Response(body, media_type="text/calendar; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{r["code"]}.ics"'})
 
 
 # ---------- trackers (shared tables) ----------
