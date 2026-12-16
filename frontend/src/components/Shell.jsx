@@ -69,17 +69,13 @@ export default function Shell() {
   const chatMatch = useMatch('/chats/:id')
   const groupMatch = useMatch('/groups/:id')
   const inChat = chatMatch || groupMatch
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem('railCollapsed') === '1')
-  const toggle = () => { setCollapsed(!collapsed); localStorage.setItem('railCollapsed', collapsed ? '0' : '1') }
 
   return (
-    <div className={`shell ${inChat ? 'in-chat' : ''} ${collapsed ? 'rail-collapsed' : ''}`}>
+    <div className={`shell ${inChat ? 'in-chat' : ''}`}>
       <header className="appbar">
         <div className="appbar-brand">
-          <button className="icon-btn appbar-menu" onClick={toggle} aria-label={collapsed ? 'Expand menu' : 'Collapse menu'} aria-expanded={!collapsed}>
-            <span className="msym" style={{ fontSize: 24 }}>menu</span>
-          </button>
           <Emblem size={30} />
+          <span className="wordmark">Caracal<i>|</i>Connect</span>
         </div>
         <span className="appbar-spacer" />
         <Clock />
