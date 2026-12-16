@@ -143,7 +143,7 @@ SCHEMA = [
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
         sender_id TEXT NOT NULL REFERENCES users(id),
-        kind TEXT NOT NULL,            -- text | image | file | system
+        kind TEXT NOT NULL,            -- text | image | file | voice | system
         text TEXT NOT NULL DEFAULT '',
         file_id TEXT REFERENCES files(id),
         created_at REAL NOT NULL,
@@ -199,7 +199,9 @@ SCHEMA += [
     "CREATE INDEX IF NOT EXISTS idx_trows ON tracker_rows(tracker_id, pos)",
 ]
 # Columns added after the first release; older database files get them on boot.
-MIGRATIONS = {"messages": [("reply_to", "INTEGER"), ("edited_at", "REAL"), ("deleted_at", "REAL")]}
+MIGRATIONS = {"messages": [("reply_to", "INTEGER"), ("edited_at", "REAL"), ("deleted_at", "REAL"), ("meta", "TEXT")],
+              "reads": [("last_delivered", "INTEGER NOT NULL DEFAULT 0")],
+              "tokens": [("kind", "TEXT NOT NULL DEFAULT 'session'")]}
 
 
 def init_db() -> None:
@@ -240,10 +242,10 @@ def norm_email(email: str) -> str:
     return email
 
 
-def issue_token(uid: str) -> str:
+def issue_token(uid: str, kind: str = "session") -> str:
     tok = secrets.token_urlsafe(32)
     with db() as c:
-        c.execute("INSERT INTO tokens VALUES (?,?,?)", (tok, uid, time.time()))
+        c.execute("INSERT INTO tokens (token, user_id, created_at, kind) VALUES (?,?,?,?)", (tok, uid, time.time(), kind))
     return tok
 
 
@@ -404,6 +406,25 @@ def contacts_of(uid: str) -> List[str]:
     return [r[0] for r in rows]
 
 
+async def mark_delivered(uid: str, conv_id: Optional[str] = None, upto: Optional[int] = None) -> None:
+    """Record that `uid`'s device has received messages (the grey double tick) and tell the senders."""
+    changed = []
+    with db() as c:
+        convs = [conv_id] if conv_id else [r[0] for r in c.execute("SELECT conv_id FROM conv_members WHERE user_id=?", (uid,))]
+        for cid in convs:
+            top = upto or c.execute("SELECT MAX(id) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]
+            if not top:
+                continue
+            cur = c.execute("SELECT last_delivered FROM reads WHERE conv_id=? AND user_id=?", (cid, uid)).fetchone()
+            if cur and cur["last_delivered"] >= top:
+                continue
+            c.execute("""INSERT INTO reads (conv_id, user_id, last_read, last_delivered) VALUES (?,?,0,?) ON CONFLICT(conv_id,user_id)
+                         DO UPDATE SET last_delivered=MAX(reads.last_delivered, excluded.last_delivered)""", (cid, uid, top))
+            changed.append((cid, top))
+    for cid, top in changed:
+        await users_hub.push_many(member_ids(cid), {"type": "delivered", "conv_id": cid, "id": uid, "message_id": top}, exclude=uid)
+
+
 @app.websocket("/ws/_user")
 async def ws_user(ws: WebSocket, token: str = ""):
     user = user_for_token(token)
@@ -416,6 +437,10 @@ async def ws_user(ws: WebSocket, token: str = ""):
     users_hub.sockets.setdefault(uid, set()).add(ws)
     if first:
         await users_hub.push_many(contacts_of(uid), {"type": "presence", "id": uid, "online": True})
+    try:
+        await mark_delivered(uid)
+    except Exception:
+        pass
     try:
         while True:
             msg = await ws.receive_json()
@@ -453,6 +478,11 @@ def message_out(row) -> dict:
         return m
     if row["file_id"]:
         m["file"] = {"id": row["file_id"], "name": row["f_name"], "mime": row["f_mime"], "size": row["f_size"]}
+    if row.get("meta"):
+        try:
+            m["meta"] = json.loads(row["meta"])
+        except ValueError:
+            pass
     return m
 
 
@@ -523,8 +553,11 @@ def conv_summary(c: sqlite3.Connection, conv, uid: str) -> dict:
         out["last"]["sender_name"] = sender["name"] if sender else ""
         # read ticks in the chat list: has everyone else read my latest message?
         if last["sender_id"] == uid:
-            others = c.execute("SELECT MIN(COALESCE(r.last_read, 0)) FROM conv_members m LEFT JOIN reads r ON r.conv_id = m.conv_id AND r.user_id = m.user_id WHERE m.conv_id=? AND m.user_id != ?", (conv["id"], uid)).fetchone()[0]
-            out["last"]["seen"] = bool(others is not None and others >= last["id"])
+            others = c.execute("""SELECT MIN(COALESCE(r.last_read, 0)) AS rd, MIN(MAX(COALESCE(r.last_delivered, 0), COALESCE(r.last_read, 0))) AS dl
+                                  FROM conv_members m LEFT JOIN reads r ON r.conv_id = m.conv_id AND r.user_id = m.user_id
+                                  WHERE m.conv_id=? AND m.user_id != ?""", (conv["id"], uid)).fetchone()
+            out["last"]["seen"] = bool(others["rd"] is not None and others["rd"] >= last["id"])
+            out["last"]["delivered"] = bool(others["dl"] is not None and others["dl"] >= last["id"])
     if conv["kind"] == "group":
         out.update(title=conv["title"], created_by=conv["created_by"], members=members_out(c, conv["id"]))
     else:
@@ -558,7 +591,11 @@ async def broadcast_message(conv_id: str, msg_id: int) -> dict:
         out["sender_name"] = c.execute("SELECT name FROM users WHERE id=?", (out["sender_id"],)).fetchone()["name"]
         reply_previews(c, [out])
         out["reactions"] = reactions_for(c, [msg_id]).get(msg_id, [])
-    await users_hub.push_many(member_ids(conv_id), {"type": "message", "message": out})
+    members = member_ids(conv_id)
+    await users_hub.push_many(members, {"type": "message", "message": out})
+    for u in members:
+        if u != out["sender_id"] and users_hub.online(u):
+            await mark_delivered(u, conv_id, msg_id)
     return out
 
 
@@ -745,6 +782,9 @@ async def send_message(
     text: str = Form(default=""),
     reply_to: Optional[int] = Form(default=None),
     file: Optional[UploadFile] = File(default=None),
+    voice: bool = Form(default=False),
+    duration: float = Form(default=0),
+    wave: str = Form(default=""),
     user: dict = Depends(current_user),
 ):
     conv = conv_for(conv_id, user["id"])
@@ -757,6 +797,7 @@ async def send_message(
     text = text.strip()[:5000]
     file_id = None
     kind = "text"
+    meta = None
     if file is not None and file.filename:
         data = await file.read(MAX_UPLOAD + 1)
         if len(data) > MAX_UPLOAD:
@@ -764,7 +805,13 @@ async def send_message(
         mime = file.content_type or mimetypes.guess_type(file.filename)[0] or "application/octet-stream"
         file_id = secrets.token_hex(12)
         await asyncio.to_thread(storage.put, file_id, data, mime)
+        mime = mime.split(";")[0].strip()
         kind = "image" if mime.startswith("image/") and mime != "image/svg+xml" else "file"
+        if voice and (mime.startswith("audio/") or mime.startswith("video/webm")):
+            kind = "voice"
+            mime = "audio/" + mime.split("/", 1)[1]
+            meta = json.dumps({"duration": round(max(0.0, min(float(duration or 0), 3600.0)), 2),
+                               "wave": "".join(ch for ch in wave if ch in "0123456789abcdefghijklmnopqrstuvwxyz")[:64]})
         with db() as c:
             c.execute("INSERT INTO files VALUES (?,?,?,?,?,?)",
                       (file_id, user["id"], os.path.basename(file.filename)[:200], mime, len(data), time.time()))
@@ -773,10 +820,10 @@ async def send_message(
     now = time.time()
     with db() as c:
         msg_id = c.execute(
-            "INSERT INTO messages (conv_id, sender_id, kind, text, file_id, created_at, reply_to) VALUES (?,?,?,?,?,?,?) RETURNING id",
-            (conv_id, user["id"], kind, text, file_id, now, reply_to)).fetchone()["id"]
+            "INSERT INTO messages (conv_id, sender_id, kind, text, file_id, created_at, reply_to, meta) VALUES (?,?,?,?,?,?,?,?) RETURNING id",
+            (conv_id, user["id"], kind, text, file_id, now, reply_to, meta)).fetchone()["id"]
         c.execute("UPDATE conversations SET last_at=? WHERE id=?", (now, conv_id))
-        c.execute("""INSERT INTO reads VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
+        c.execute("""INSERT INTO reads (conv_id, user_id, last_read) VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
                      DO UPDATE SET last_read=excluded.last_read""", (conv_id, user["id"], msg_id))
     return await broadcast_message(conv_id, msg_id)
 
@@ -963,7 +1010,7 @@ async def mark_read(conv_id: str, body: ReadIn, user: dict = Depends(current_use
     if not conv_for(conv_id, user["id"]):
         raise HTTPException(404, "Chat not found")
     with db() as c:
-        c.execute("""INSERT INTO reads VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
+        c.execute("""INSERT INTO reads (conv_id, user_id, last_read) VALUES (?,?,?) ON CONFLICT(conv_id,user_id)
                      DO UPDATE SET last_read=MAX(reads.last_read, excluded.last_read)""", (conv_id, user["id"], body.message_id))
     await users_hub.push_many(member_ids(conv_id),
                               {"type": "read", "conv_id": conv_id, "id": user["id"], "message_id": body.message_id}, exclude=user["id"])
@@ -976,10 +1023,11 @@ def read_state(conv_id: str, user: dict = Depends(current_user)):
         raise HTTPException(404, "Chat not found")
     with db() as c:
         rows = c.execute(
-            """SELECT m.user_id, COALESCE(r.last_read, 0) AS last_read FROM conv_members m
+            """SELECT m.user_id, COALESCE(r.last_read, 0) AS last_read, COALESCE(r.last_delivered, 0) AS last_delivered FROM conv_members m
                LEFT JOIN reads r ON r.conv_id = m.conv_id AND r.user_id = m.user_id
                WHERE m.conv_id=? AND m.user_id != ?""", (conv_id, user["id"])).fetchall()
-    return {"reads": {r["user_id"]: r["last_read"] for r in rows}}
+    return {"reads": {r["user_id"]: r["last_read"] for r in rows},
+            "delivered": {r["user_id"]: max(r["last_read"], r["last_delivered"]) for r in rows}}
 
 
 @app.get("/api/messages/search")
@@ -1696,6 +1744,467 @@ def export_tracker(tid: str, token: str = Query(default="")):
     name = re.sub(r"[^\w\- ]+", "", t["title"]).strip() or "tracker"
     return Response(buf.getvalue(), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.xlsx"})
+
+
+# ---------- MCP: let Claude (or any MCP client) read and edit trackers ----------
+# Streamable-HTTP MCP endpoint at /mcp, JSON responses only (no server-initiated stream).
+# Auth: "Authorization: Bearer <key>", where the key comes from POST /api/mcp/key in the app.
+# Tools act as the key's user, with that user's tracker permissions, and go through the same
+# code as the web app, so changes appear live for everyone who has the tracker open.
+import datetime as _dt
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+MCP_PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MCP_ROW_LIMIT = 1000
+
+
+class ToolError(Exception):
+    pass
+
+
+def _find_col(cols: List[dict], ref: Any) -> dict:
+    key = str(ref).strip()
+    for c in cols:
+        if c["id"] == key:
+            return c
+    low = key.lower()
+    for c in cols:
+        if c["name"].lower() == low:
+            return c
+    raise ToolError(f'No column "{key}". Columns: ' + ", ".join(c["name"] for c in cols))
+
+
+def _to_cell(col: dict, v: Any) -> Any:
+    """A friendly value (dropdown label, yes/no, 2026-01-31, ...) -> the stored cell value. None clears."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    t = col["type"]
+    if t == "dropdown":
+        low = str(v).strip().lower()
+        for o in col.get("options", []):
+            if o["label"].lower() == low or o["id"] == str(v):
+                return o["id"]
+        raise ToolError(f'"{v}" is not an option of {col["name"]}. Options: ' + ", ".join(o["label"] for o in col.get("options", []))
+                        + ". Add it first with update_tracker(set_options=...).")
+    if t == "checkbox":
+        if isinstance(v, bool):
+            return v
+        s = str(v).strip().lower()
+        if s in ("true", "yes", "y", "1", "done", "checked", "x"):
+            return True
+        if s in ("false", "no", "n", "0", "unchecked"):
+            return False
+        raise ToolError(f'{col["name"]} is a checkbox: use true or false, not "{v}"')
+    if t == "number":
+        n = _num(v)
+        if n is None:
+            raise ToolError(f'{col["name"]} is a number column: "{v}" is not a number')
+        return n
+    if t == "date":
+        if isinstance(v, (_dt.date, _dt.datetime)):
+            return v.date().isoformat() if isinstance(v, _dt.datetime) else v.isoformat()
+        s = str(v).strip()
+        for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y/%m/%d", "%d %b %Y", "%d %B %Y", "%b %d %Y", "%B %d %Y", "%b %d, %Y", "%B %d, %Y"):
+            try:
+                return _dt.datetime.strptime(s[:len(s)], fmt).date().isoformat()
+            except ValueError:
+                pass
+        try:
+            return _dt.date.fromisoformat(s[:10]).isoformat()
+        except ValueError:
+            raise ToolError(f'{col["name"]} is a date column: use YYYY-MM-DD, not "{v}"')
+    return str(v)[:MAX_CELL]
+
+
+def _from_cell(col: dict, v: Any) -> Any:
+    if col["type"] == "dropdown":
+        return next((o["label"] for o in col.get("options", []) if o["id"] == v), None)
+    return v
+
+
+def _cells(cols: List[dict], values: Any) -> Dict[str, Any]:
+    if not isinstance(values, dict):
+        raise ToolError("values must be an object of {column name: value}")
+    out = {}
+    for k, v in values.items():
+        col = _find_col(cols, k)
+        out[col["id"]] = clean_value(_to_cell(col, v))
+    return out
+
+
+def _row_view(cols: List[dict], row: dict) -> dict:
+    out = {"row_id": row["id"]}
+    for c in cols:
+        v = _from_cell(c, row["cells"].get(c["id"]))
+        if v not in (None, ""):
+            out[c["name"]] = v
+    return out
+
+
+def _col_view(c: dict) -> dict:
+    out = {"name": c["name"], "type": c["type"]}
+    if c["type"] == "dropdown":
+        out["options"] = [{"label": o["label"], "color": o["color"]} for o in c.get("options", [])]
+    return out
+
+
+def _options(spec: Any, old: Optional[List[dict]] = None) -> List[dict]:
+    """["Todo", {"label": "Done", "color": "green"}] -> options, keeping ids (and colours) of labels that already exist."""
+    if not isinstance(spec, list):
+        raise ToolError("options must be a list of labels")
+    old_by = {o["label"].lower(): o for o in (old or [])}
+    palette = OPTION_COLORS[1:] + OPTION_COLORS[:1]
+    out = []
+    for k, o in enumerate(spec[:60]):
+        label = str(o.get("label") if isinstance(o, dict) else o).strip()[:60]
+        if not label:
+            continue
+        prev = old_by.get(label.lower())
+        color = o.get("color") if isinstance(o, dict) and o.get("color") in OPTION_COLORS else (prev["color"] if prev else palette[k % len(palette)])
+        out.append({"id": prev["id"] if prev else short_id(), "label": label, "color": color})
+    return out
+
+
+def _new_col(spec: Any) -> dict:
+    if isinstance(spec, str):
+        spec = {"name": spec}
+    if not isinstance(spec, dict) or not str(spec.get("name") or "").strip():
+        raise ToolError("Each column needs a name")
+    typ = spec.get("type") or "text"
+    if typ not in COL_TYPES:
+        raise ToolError(f'Unknown column type "{typ}". Use one of: ' + ", ".join(sorted(COL_TYPES)))
+    col = {"id": short_id(), "name": str(spec["name"]).strip()[:80], "type": typ,
+           "width": {"checkbox": 110, "number": 130, "date": 150, "dropdown": 170}.get(typ, 180)}
+    if typ == "dropdown":
+        col["options"] = _options(spec.get("options") or [])
+    return col
+
+
+def _http_detail(e: HTTPException) -> str:
+    return e.detail if isinstance(e.detail, str) else json.dumps(e.detail)
+
+
+# --- tool implementations: (args, user) -> result ---
+def t_list_trackers(a: dict, user: dict):
+    return [{"tracker_id": t["id"], "title": t["title"], "your_access": t["role"], "owner": t["owner_name"],
+             "rows": t["row_count"], "people": t["member_count"],
+             "updated": _dt.datetime.fromtimestamp(t["updated_at"], _dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
+            for t in list_trackers(user=user)]
+
+
+def t_get_tracker(a: dict, user: dict):
+    t = get_tracker(a["tracker_id"], user=user)
+    rows = t["rows"]
+    offset = max(0, int(a.get("offset") or 0))
+    limit = max(1, min(MCP_ROW_LIMIT, int(a.get("limit") or MCP_ROW_LIMIT)))
+    return {"tracker_id": t["id"], "title": t["title"], "your_access": t["role"],
+            "columns": [_col_view(c) for c in t["columns"]],
+            "total_rows": len(rows), "offset": offset,
+            "rows": [_row_view(t["columns"], r) for r in rows[offset:offset + limit]],
+            "people": [{"name": m["name"], "email": m["email"], "access": m["role"]} for m in t["members"]]}
+
+
+async def t_create_tracker(a: dict, user: dict):
+    no_guests(user)
+    title = str(a.get("title") or "").strip()[:120] or "Untitled tracker"
+    cols = clean_columns([_new_col(c) for c in a["columns"]]) if a.get("columns") else default_columns()
+    rows = [_cells(cols, r) for r in (a.get("rows") or [])][:MAX_ROWS]
+    rows = [{k: v for k, v in r.items() if v not in (None, "")} for r in rows]
+    tid = secrets.token_hex(8)
+    with db() as c:
+        create_tracker_rows(c, tid, user["id"], title, cols, rows or [{} for _ in range(3)])
+    await tracker_push(tid, {"type": "tracker_list"}, [user["id"]])
+    return {"tracker_id": tid, "title": title, "columns": [_col_view(c) for c in cols], "rows_added": len(rows)}
+
+
+async def t_update_tracker(a: dict, user: dict):
+    tid = a["tracker_id"]
+    t = tracker_access(tid, user, "edit")
+    cols = json.loads(t["columns"])
+    conversions = []  # (column id, old column) whose stored values must be converted
+    for name in a.get("remove_columns") or []:
+        col = _find_col(cols, name)
+        cols = [c for c in cols if c is not col]
+    for old, new in (a.get("rename_columns") or {}).items():
+        _find_col(cols, old)["name"] = str(new).strip()[:80] or "Untitled"
+    for ch in a.get("change_column_types") or []:
+        col = _find_col(cols, ch.get("column"))
+        typ = ch.get("type")
+        if typ not in COL_TYPES:
+            raise ToolError(f'Unknown column type "{typ}"')
+        if typ != col["type"]:
+            conversions.append((col["id"], json.loads(json.dumps(col))))
+            col["type"] = typ
+            if typ == "dropdown" and not col.get("options"):
+                col["options"] = []
+    for so in a.get("set_options") or []:
+        col = _find_col(cols, so.get("column"))
+        if col["type"] != "dropdown":
+            raise ToolError(f'{col["name"]} is not a dropdown column (change its type first)')
+        col["options"] = _options(so.get("options") or [], col.get("options"))
+    for spec in a.get("add_columns") or []:
+        new = _new_col(spec)
+        after = spec.get("after") if isinstance(spec, dict) else None
+        if after:
+            i = cols.index(_find_col(cols, after))
+            cols.insert(i + 1, new)
+        else:
+            cols.append(new)
+    if not cols:
+        raise ToolError("A tracker needs at least one column")
+    updates = []
+    if conversions:
+        with db() as c:
+            rows = [row_out(r) for r in c.execute("SELECT * FROM tracker_rows WHERE tracker_id=?", (tid,)).fetchall()]
+        for cid, old in conversions:
+            col = next(c for c in cols if c["id"] == cid)
+            shown = {r["id"]: _from_cell(old, r["cells"].get(cid)) for r in rows}
+            if col["type"] == "dropdown":  # make an option for every distinct existing value
+                labels = [str(v).strip() for v in shown.values() if v not in (None, "") and not isinstance(v, bool)]
+                col["options"] = _options([o["label"] for o in col["options"]] + list(dict.fromkeys(labels)), col["options"])
+            for rid, v in shown.items():
+                if v in (None, ""):
+                    continue
+                try:
+                    nv = _to_cell(col, v if not isinstance(v, bool) or col["type"] == "checkbox" else ("Yes" if v else "No"))
+                except ToolError:
+                    nv = None  # values that don't fit the new type are cleared, as in the app
+                updates.append({"row_id": rid, "cells": {cid: clean_value(nv)}})
+    title = a.get("title")
+    res = await update_tracker(tid, TrackerPatch(title=title, columns=cols), user=user)
+    if updates:
+        await update_cells_bulk(tid, BulkCellsIn(updates=updates), user=user)
+    return {"tracker_id": tid, "title": res["title"], "columns": [_col_view(c) for c in res["columns"]]}
+
+
+async def t_delete_tracker(a: dict, user: dict):
+    if a.get("confirm") is not True:
+        raise ToolError("Pass confirm: true to delete. This removes the tracker for everyone and can't be undone.")
+    t = tracker_access(a["tracker_id"], user, "owner")
+    await delete_tracker(a["tracker_id"], user=user)
+    return {"deleted": t["title"]}
+
+
+async def t_add_rows(a: dict, user: dict):
+    tid = a["tracker_id"]
+    t = tracker_access(tid, user, "edit")
+    cols = json.loads(t["columns"])
+    rows = a.get("rows") or []
+    if not rows or len(rows) > 500:
+        raise ToolError("Give 1 to 500 rows")
+    prepared = [_cells(cols, r) for r in rows]  # validate everything before writing anything
+    after = a.get("after_row_id")
+    out = []
+    for cells in prepared:
+        row = await add_row(tid, RowIn(after=after, cells={k: v for k, v in cells.items() if v not in (None, "")}), user=user)
+        if after is not None:
+            after = row["id"]
+        out.append(_row_view(cols, row))
+    return {"added": len(out), "rows": out}
+
+
+async def t_update_rows(a: dict, user: dict):
+    tid = a["tracker_id"]
+    t = tracker_access(tid, user, "edit")
+    cols = json.loads(t["columns"])
+    ups = a.get("updates") or []
+    if not ups:
+        raise ToolError("Nothing to update")
+    with db() as c:
+        valid = {r[0] for r in c.execute("SELECT id FROM tracker_rows WHERE tracker_id=?", (tid,))}
+    missing = [u.get("row_id") for u in ups if u.get("row_id") not in valid]
+    if missing:
+        raise ToolError(f"No such row_id in this tracker: {missing[:10]}. Use get_tracker to see row ids.")
+    body = [{"row_id": u["row_id"], "cells": _cells(cols, u.get("values") or {})} for u in ups]
+    r = await update_cells_bulk(tid, BulkCellsIn(updates=body), user=user)
+    return {"updated_rows": r["updated"]}
+
+
+async def t_delete_rows(a: dict, user: dict):
+    tid = a["tracker_id"]
+    tracker_access(tid, user, "edit")
+    ids = a.get("row_ids") or []
+    with db() as c:
+        valid = {r[0] for r in c.execute("SELECT id FROM tracker_rows WHERE tracker_id=?", (tid,))}
+    gone = [i for i in ids if i in valid]
+    for rid in gone:
+        await delete_row(tid, rid, user=user)
+    return {"deleted": len(gone), "not_found": [i for i in ids if i not in valid]}
+
+
+async def t_share_tracker(a: dict, user: dict):
+    tid = a["tracker_id"]
+    access = a.get("access")
+    email = norm_email(str(a.get("email") or ""))
+    with db() as c:
+        u = c.execute("SELECT id, name FROM users WHERE email=?", (email,)).fetchone()
+    if not u:
+        raise ToolError(f"No Connect account uses {email}. They need to sign up first.")
+    if access == "remove":
+        members = await remove_tracker_member(tid, u["id"], user=user)
+    elif access in ("view", "edit"):
+        members = await add_tracker_members(tid, TMembersIn(user_ids=[u["id"]], role=access), user=user)
+    else:
+        raise ToolError("access must be view, edit or remove")
+    return {"people": [{"name": m["name"], "email": m["email"], "access": m["role"]} for m in members]}
+
+
+_VALUES = {"type": "object", "description": "Column name -> value. Dropdowns take the option label, checkboxes true/false, "
+                                            "dates YYYY-MM-DD, numbers a number. null or \"\" clears a cell.",
+           "additionalProperties": True}
+_COLSPEC = {"type": "object", "properties": {
+    "name": {"type": "string"},
+    "type": {"type": "string", "enum": sorted(COL_TYPES)},
+    "options": {"type": "array", "description": "Dropdown labels, or {label, color} objects. Colors: " + ", ".join(OPTION_COLORS),
+                "items": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"label": {"type": "string"}, "color": {"type": "string", "enum": OPTION_COLORS}}, "required": ["label"]}]}},
+    "after": {"type": "string", "description": "Insert after this column (update_tracker only); default: at the end"}},
+    "required": ["name"]}
+_TID = {"type": "string", "description": "From list_trackers"}
+
+MCP_TOOLS = {
+    "list_trackers": (t_list_trackers, "List the trackers you own or that are shared with you, with your access level (owner, edit, view).",
+                      {"type": "object", "properties": {}}, True),
+    "get_tracker": (t_get_tracker, "Read a tracker: its columns (with dropdown options), rows (each with a row_id) and who it is shared with.",
+                    {"type": "object", "properties": {"tracker_id": _TID,
+                                                      "offset": {"type": "integer", "minimum": 0},
+                                                      "limit": {"type": "integer", "minimum": 1, "maximum": MCP_ROW_LIMIT}},
+                     "required": ["tracker_id"]}, True),
+    "create_tracker": (t_create_tracker, "Create a tracker. Without columns it gets the default set (Task, Status, Owner, Due date, Done, Notes).",
+                       {"type": "object", "properties": {"title": {"type": "string"},
+                                                         "columns": {"type": "array", "items": _COLSPEC},
+                                                         "rows": {"type": "array", "items": _VALUES}},
+                        "required": ["title"]}, False),
+    "update_tracker": (t_update_tracker, "Change a tracker's title or columns: rename, add, remove, change type, or set a dropdown's options. "
+                                         "Changing a type converts existing values; a text column turned into a dropdown gets an option per distinct value. "
+                                         "Needs edit access.",
+                       {"type": "object", "properties": {
+                           "tracker_id": _TID, "title": {"type": "string"},
+                           "rename_columns": {"type": "object", "description": "Old name -> new name", "additionalProperties": {"type": "string"}},
+                           "add_columns": {"type": "array", "items": _COLSPEC},
+                           "remove_columns": {"type": "array", "items": {"type": "string"}, "description": "Column names; their data is deleted"},
+                           "change_column_types": {"type": "array", "items": {"type": "object", "properties": {
+                               "column": {"type": "string"}, "type": {"type": "string", "enum": sorted(COL_TYPES)}}, "required": ["column", "type"]}},
+                           "set_options": {"type": "array", "description": "Replace a dropdown's option list. Existing labels keep their colour; "
+                                                                          "cells using a removed option become empty.",
+                                           "items": {"type": "object", "properties": {"column": {"type": "string"}, "options": _COLSPEC["properties"]["options"]},
+                                                     "required": ["column", "options"]}}},
+                        "required": ["tracker_id"]}, False),
+    "delete_tracker": (t_delete_tracker, "Permanently delete a tracker for everyone. Owner only. Ask the user before calling.",
+                       {"type": "object", "properties": {"tracker_id": _TID, "confirm": {"type": "boolean", "description": "Must be true"}},
+                        "required": ["tracker_id", "confirm"]}, False),
+    "add_rows": (t_add_rows, "Add rows (up to 500) at the end, or after a given row. Needs edit access.",
+                 {"type": "object", "properties": {"tracker_id": _TID, "rows": {"type": "array", "items": _VALUES},
+                                                   "after_row_id": {"type": "integer"}},
+                  "required": ["tracker_id", "rows"]}, False),
+    "update_rows": (t_update_rows, "Set cells in existing rows. Only the columns you name change. Needs edit access.",
+                    {"type": "object", "properties": {"tracker_id": _TID, "updates": {"type": "array", "items": {
+                        "type": "object", "properties": {"row_id": {"type": "integer"}, "values": _VALUES}, "required": ["row_id", "values"]}}},
+                     "required": ["tracker_id", "updates"]}, False),
+    "delete_rows": (t_delete_rows, "Delete rows by row_id. Needs edit access.",
+                    {"type": "object", "properties": {"tracker_id": _TID, "row_ids": {"type": "array", "items": {"type": "integer"}}},
+                     "required": ["tracker_id", "row_ids"]}, False),
+    "share_tracker": (t_share_tracker, "Give someone view or edit access by their Connect email, change it, or remove them. Owner only.",
+                      {"type": "object", "properties": {"tracker_id": _TID, "email": {"type": "string"},
+                                                        "access": {"type": "string", "enum": ["view", "edit", "remove"]}},
+                       "required": ["tracker_id", "email", "access"]}, False),
+}
+
+MCP_INSTRUCTIONS = ("Caracal Connect trackers are shared tables. Call list_trackers to find a tracker_id, and get_tracker before editing "
+                    "to learn the exact column names, dropdown options and row ids. Refer to columns by name and to dropdown values by label. "
+                    "Edits show up live for everyone viewing the tracker.")
+
+
+async def _mcp_call(name: str, args: dict, user: dict) -> dict:
+    spec = MCP_TOOLS.get(name)
+    if not spec:
+        return {"content": [{"type": "text", "text": f"Unknown tool {name}"}], "isError": True}
+    fn = spec[0]
+    try:
+        res = fn(args or {}, user)
+        if asyncio.iscoroutine(res):
+            res = await res
+    except ToolError as e:
+        return {"content": [{"type": "text", "text": str(e)}], "isError": True}
+    except HTTPException as e:
+        return {"content": [{"type": "text", "text": _http_detail(e)}], "isError": True}
+    except (KeyError, TypeError, ValueError) as e:
+        return {"content": [{"type": "text", "text": f"Bad arguments: {e}"}], "isError": True}
+    text = json.dumps(res, ensure_ascii=False, default=str)
+    out = {"content": [{"type": "text", "text": text}], "isError": False}
+    if isinstance(res, dict):
+        out["structuredContent"] = res
+    return out
+
+
+async def _mcp_one(msg: dict, user: dict) -> Optional[dict]:
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or "method" not in msg:
+        return {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None, "error": {"code": -32600, "message": "Invalid request"}}
+    mid, method, params = msg.get("id"), msg["method"], msg.get("params") or {}
+    if mid is None:
+        return None  # notification (e.g. notifications/initialized)
+    if method == "initialize":
+        want = params.get("protocolVersion")
+        result = {"protocolVersion": want if want in MCP_PROTOCOLS else MCP_PROTOCOLS[0],
+                  "capabilities": {"tools": {"listChanged": False}},
+                  "serverInfo": {"name": "caracal-connect", "title": "Caracal Connect", "version": "1.0.0"},
+                  "instructions": MCP_INSTRUCTIONS}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [{"name": n, "description": d, "inputSchema": s,
+                             "annotations": {"readOnlyHint": ro, "destructiveHint": n in ("delete_tracker", "delete_rows", "update_tracker"),
+                                             "openWorldHint": False}}
+                            for n, (_, d, s, ro) in MCP_TOOLS.items()]}
+    elif method == "tools/call":
+        result = await _mcp_call(params.get("name", ""), params.get("arguments") or {}, user)
+    elif method in ("resources/list", "prompts/list"):
+        result = {method.split("/")[0]: []}
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+@app.post("/mcp")
+async def mcp_endpoint(request: Request, authorization: str = Header(default="")):
+    user = user_for_token(bearer(authorization))
+    if not user:
+        return JSONResponse({"error": "Missing or invalid key. Create one in Connect: Trackers > Use with Claude."}, 401,
+                            headers={"WWW-Authenticate": 'Bearer realm="caracal-connect"'})
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, 400)
+    if isinstance(body, list):
+        out = [r for r in [await _mcp_one(m, user) for m in body] if r is not None]
+        return JSONResponse(out) if out else Response(status_code=202)
+    r = await _mcp_one(body, user)
+    return JSONResponse(r) if r is not None else Response(status_code=202)
+
+
+@app.get("/mcp")
+def mcp_get():
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@app.delete("/mcp")
+def mcp_delete():
+    return Response(status_code=405, headers={"Allow": "POST"})
+
+
+@app.post("/api/mcp/key")
+def mcp_key(user: dict = Depends(current_user)):
+    """A long-lived key for Claude, acting as this user."""
+    no_guests(user)
+    return {"key": issue_token(user["id"], "mcp")}
+
+
+@app.delete("/api/mcp/keys")
+def mcp_revoke(user: dict = Depends(current_user)):
+    """Revoke all of this user's Claude keys (browser sign-ins are untouched)."""
+    with db() as c:
+        n = c.execute("DELETE FROM tokens WHERE user_id=? AND kind='mcp'", (user["id"],)).rowcount
+    return {"revoked": n}
 
 
 # ---------- meeting media token (LiveKit SFU) ----------

@@ -265,3 +265,16 @@ tr:hover .tk-num-n { display: none; }
   .an-bar-row { grid-template-columns: minmax(80px, 34%) minmax(0, 1fr) auto; gap: .5rem; }
   .an-tip { display: none; }
 }
+
+/* Use with Claude (MCP) */
+.tk-head-actions { gap: .5rem; flex-wrap: wrap; }
+.tk-claude { width: min(600px, 100%); }
+.tk-steps { display: grid; gap: .9rem; margin: 0; padding-left: 1.2rem; }
+.tk-steps li { display: grid; gap: .45rem; justify-items: start; }
+.tk-steps li::marker { color: var(--accent); font-weight: 600; }
+.tk-code { position: relative; width: 100%; }
+.tk-code pre { margin: 0; padding: .7rem 2.8rem .7rem .8rem; border-radius: 8px; background: var(--fill-1); border: 1px solid var(--line);
+  font: .78rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-all; color: var(--text-1); max-height: 180px; overflow: auto; }
+.tk-code .icon-btn { position: absolute; top: 4px; right: 4px; }
+.warn-text { color: var(--accent); }
+@media (max-width: 760px) { .tk-head-actions { justify-content: stretch; } .tk-head-actions .btn { flex: 1; justify-content: center; } }

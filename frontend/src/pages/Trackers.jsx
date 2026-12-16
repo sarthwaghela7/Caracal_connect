@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { api, upload } from '../api.js'
 import { useAuth } from '../App.jsx'
 import { useChat } from '../meet/chat.jsx'
-import { FileText, Plus, Search, Tracker, UploadCloud, Users, X } from '../icons.jsx'
+import { Check, Copy, FileText, Plus, Search, Sparkles, Tracker, UploadCloud, Users, X } from '../icons.jsx'
 
 export const ROLE_LABEL = { owner: 'Owner', edit: 'Can edit', view: 'View only' }
 
@@ -78,6 +78,61 @@ function NewTracker({ onClose, onCreated }) {
   )
 }
 
+
+/** Connect Claude to trackers through the app's MCP endpoint. */
+function UseWithClaude({ onClose }) {
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [copied, setCopied] = useState('')
+  const [revoked, setRevoked] = useState(null)
+  const url = `${location.origin}/mcp`
+  const shown = key || '<your key>'
+  const cli = `claude mcp add --transport http caracal-connect ${url} --header "Authorization: Bearer ${shown}"`
+  const json = JSON.stringify({ mcpServers: { 'caracal-connect': { type: 'http', url, headers: { Authorization: `Bearer ${shown}` } } } }, null, 2)
+  const make = async () => {
+    setBusy(true); setError('')
+    try { setKey((await api('/mcp/key', { method: 'POST' })).key); setRevoked(null) } catch (e) { setError(e.message) }
+    setBusy(false)
+  }
+  const revoke = async () => {
+    try { const r = await api('/mcp/keys', { method: 'DELETE' }); setRevoked(r.revoked); setKey('') } catch (e) { setError(e.message) }
+  }
+  const copy = async (what, text) => { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(''), 1500) }
+  const Block = ({ id, text }) => (
+    <div className="tk-code">
+      <pre>{text}</pre>
+      <button type="button" className="icon-btn" disabled={!key} onClick={() => copy(id, text)} aria-label="Copy" title={key ? 'Copy' : 'Create a key first'}>
+        {copied === id ? <Check size={18} /> : <Copy size={18} />}
+      </button>
+    </div>
+  )
+  return (
+    <div className="modal-bg" onClick={onClose}>
+      <div className="card modal tk-new tk-claude" onClick={(e) => e.stopPropagation()}>
+        <div className="row between"><h3>Use trackers with Claude</h3><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><X size={22} /></button></div>
+        <p className="muted small">Claude can list, create, edit, share and delete your trackers, with the same access you have. Changes show up live in the app.</p>
+        <ol className="tk-steps">
+          <li>
+            <b>Create a personal key</b>
+            {key
+              ? <p className="small warn-text">Copy it now. It isn’t shown again, and anyone with it can act as you.</p>
+              : <button type="button" className="btn primary small" onClick={make} disabled={busy}>{busy ? 'Creating…' : 'Create key'}</button>}
+          </li>
+          <li><b>Claude Code</b>: run this in a terminal<Block id="cli" text={cli} /></li>
+          <li><b>Other apps</b> (Claude Desktop, Cursor, …): add to the MCP config<Block id="json" text={json} /></li>
+        </ol>
+        <p className="muted small">Then ask, for example: “In Launch plan, mark every overdue task as Blocked and share it with priya@company.com as an editor.”</p>
+        {error && <p className="error">{error}</p>}
+        <div className="row between">
+          <button type="button" className="btn ghost small" onClick={revoke}>Revoke all my Claude keys</button>
+          {revoked != null && <span className="small muted">{revoked} key{revoked === 1 ? '' : 's'} revoked</span>}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function Trackers() {
   const nav = useNavigate()
   const { user } = useAuth()
@@ -86,6 +141,7 @@ export default function Trackers() {
   const [filter, setFilter] = useState('all')
   const [q, setQ] = useState('')
   const [creating, setCreating] = useState(false)
+  const [claude, setClaude] = useState(false)
 
   const load = () => api('/trackers').then(setList).catch(() => setList([]))
   useEffect(() => { load() }, [])
@@ -102,7 +158,10 @@ export default function Trackers() {
           <h1>Trackers</h1>
           <p className="muted">Shared tables for your team. Track tasks, leads, inventory, anything.</p>
         </div>
-        <button className="btn primary" onClick={() => setCreating(true)}><Plus size={20} /> New tracker</button>
+        <div className="row tk-head-actions">
+          <button className="btn ghost" onClick={() => setClaude(true)}><Sparkles size={18} /> Use with Claude</button>
+          <button className="btn primary" onClick={() => setCreating(true)}><Plus size={20} /> New tracker</button>
+        </div>
       </header>
 
       <div className="tk-home-bar">
@@ -138,6 +197,7 @@ export default function Trackers() {
         </div>
       )}
 
+      {claude && <UseWithClaude onClose={() => setClaude(false)} />}
       {creating && <NewTracker onClose={() => setCreating(false)} onCreated={(id) => nav(`/trackers/${id}`)} />}
     </div>
   )
