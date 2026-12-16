@@ -2169,8 +2169,9 @@ async def _mcp_one(msg: dict, user: dict) -> Optional[dict]:
 async def mcp_endpoint(request: Request, authorization: str = Header(default="")):
     user = user_for_token(bearer(authorization))
     if not user:
+        o = _origin(request)
         return JSONResponse({"error": "Missing or invalid key. Create one in Connect: Trackers > Use with Claude."}, 401,
-                            headers={"WWW-Authenticate": 'Bearer realm="caracal-connect"'})
+                            headers={"WWW-Authenticate": f'Bearer realm="caracal-connect", resource_metadata="{o}/.well-known/oauth-protected-resource"'})
     try:
         body = await request.json()
     except ValueError:
@@ -2204,7 +2205,247 @@ def mcp_revoke(user: dict = Depends(current_user)):
     """Revoke all of this user's Claude keys (browser sign-ins are untouched)."""
     with db() as c:
         n = c.execute("DELETE FROM tokens WHERE user_id=? AND kind='mcp'", (user["id"],)).rowcount
+        c.execute("DELETE FROM oauth_refresh WHERE user_id=?", (user["id"],))
     return {"revoked": n}
+
+
+# ---------- OAuth 2.1 for the MCP endpoint (claude.ai custom connectors) ----------
+# Discovery (RFC 9728 + RFC 8414), dynamic client registration (RFC 7591), authorization code + PKCE (S256),
+# refresh tokens with rotation. Access tokens are ordinary rows in `tokens` (kind 'mcp'), so /mcp accepts both
+# OAuth tokens and keys created in the app, and "Revoke all my Claude keys" ends both.
+import base64 as _b64
+import html as _html
+from urllib.parse import urlencode, urlparse
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+with db() as _c:
+    _c.execute("""CREATE TABLE IF NOT EXISTS oauth_clients (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, created_at REAL NOT NULL)""")
+    _c.execute("""CREATE TABLE IF NOT EXISTS oauth_codes (
+        code TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+        challenge TEXT NOT NULL, expires_at REAL NOT NULL)""")
+    _c.execute("""CREATE TABLE IF NOT EXISTS oauth_refresh (
+        token TEXT PRIMARY KEY, client_id TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        access_token TEXT NOT NULL, created_at REAL NOT NULL)""")
+
+_login_fails: Dict[str, List[float]] = {}
+
+
+def _origin(request: Request) -> str:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{proto}://{host}"
+
+
+def _ok_redirect(uri: str) -> bool:
+    try:
+        u = urlparse(uri)
+    except ValueError:
+        return False
+    if u.fragment or not u.netloc:
+        return False
+    return u.scheme == "https" or (u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1"))
+
+
+@app.get("/.well-known/oauth-protected-resource")
+@app.get("/.well-known/oauth-protected-resource/mcp")
+def oauth_resource_meta(request: Request):
+    o = _origin(request)
+    return {"resource": f"{o}/mcp", "authorization_servers": [o], "bearer_methods_supported": ["header"],
+            "resource_name": "Caracal Connect"}
+
+
+@app.get("/.well-known/oauth-authorization-server")
+@app.get("/.well-known/oauth-authorization-server/mcp")
+@app.get("/.well-known/openid-configuration")
+def oauth_server_meta(request: Request):
+    o = _origin(request)
+    return {"issuer": o, "authorization_endpoint": f"{o}/oauth/authorize", "token_endpoint": f"{o}/oauth/token",
+            "registration_endpoint": f"{o}/oauth/register", "revocation_endpoint": f"{o}/oauth/revoke",
+            "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"],
+            "scopes_supported": ["trackers"]}
+
+
+@app.post("/oauth/register")
+async def oauth_register(request: Request):
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    uris = body.get("redirect_uris") if isinstance(body, dict) else None
+    if not isinstance(uris, list) or not uris or len(uris) > 10 or not all(isinstance(u, str) and _ok_redirect(u) for u in uris):
+        return JSONResponse({"error": "invalid_redirect_uri", "error_description": "redirect_uris must be https URLs"}, 400)
+    name = str(body.get("client_name") or "MCP client")[:80]
+    cid = "cc_" + secrets.token_urlsafe(18)
+    with db() as c:
+        c.execute("INSERT INTO oauth_clients VALUES (?,?,?,?)", (cid, name, json.dumps(uris), time.time()))
+    return JSONResponse({"client_id": cid, "client_name": name, "redirect_uris": uris, "token_endpoint_auth_method": "none",
+                         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+                         "client_id_issued_at": int(time.time())}, 201)
+
+
+def _client(cid: str):
+    with db() as c:
+        return c.execute("SELECT * FROM oauth_clients WHERE id=?", (cid,)).fetchone()
+
+
+_AUTH_PARAMS = ("client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "scope", "resource")
+
+
+def _consent_page(client_name: str, params: dict, error: str = "", email: str = "") -> HTMLResponse:
+    e = _html.escape
+    hidden = "".join(f'<input type="hidden" name="{k}" value="{e(str(params.get(k) or ""))}">' for k in _AUTH_PARAMS)
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect {e(client_name)} to Caracal Connect</title>
+<style>
+*{{box-sizing:border-box}}body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#1b1c1f;color:#e8eaed;
+font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}}
+.card{{width:min(420px,100%);background:#28292c;border-radius:16px;padding:28px;box-shadow:0 8px 30px rgba(0,0,0,.35)}}
+.brand{{font-weight:700;letter-spacing:.04em;font-size:18px}}.brand span{{font-weight:400;color:#9aa0a6;letter-spacing:0;margin-left:8px;padding-left:8px;border-left:1px solid #5f6368}}
+h1{{font-size:20px;font-weight:500;margin:22px 0 6px}}p{{color:#9aa0a6;margin:0 0 18px}}
+ul{{margin:0 0 20px;padding-left:20px;color:#bdc1c6}}li{{margin:3px 0}}
+label{{display:block;font-size:13px;color:#9aa0a6;margin:12px 0 4px}}
+input[type=email],input[type=password]{{width:100%;padding:11px 12px;border-radius:10px;border:1px solid #3c4043;background:#1f2023;color:#e8eaed;font:inherit;outline:none}}
+input:focus{{border-color:#fdd663}}
+.err{{background:rgba(242,139,130,.12);color:#f28b82;padding:9px 12px;border-radius:10px;margin:14px 0 0;font-size:14px}}
+.row{{display:flex;gap:10px;margin-top:22px}}button{{flex:1;padding:11px;border-radius:999px;border:0;font:inherit;font-weight:600;cursor:pointer}}
+.allow{{background:#fdd663;color:#1b1c1f}}.deny{{background:transparent;color:#e8eaed;border:1px solid #5f6368}}
+small{{display:block;color:#80868b;margin-top:16px;font-size:12px}}
+</style></head><body><form class="card" method="post" action="/oauth/authorize">
+<div class="brand">CARACAL<span>Connect</span></div>
+<h1>{e(client_name)} wants to use your trackers</h1>
+<p>Sign in to allow it. It will act as you, with the access you already have.</p>
+<ul><li>List and read your trackers</li><li>Create, edit and delete trackers, rows and columns</li><li>Share trackers with people</li></ul>
+{hidden}
+<label for="email">Email</label><input id="email" type="email" name="email" value="{e(email)}" required autocomplete="username" autofocus>
+<label for="pw">Password</label><input id="pw" type="password" name="password" required autocomplete="current-password">
+{f'<div class="err">{e(error)}</div>' if error else ''}
+<div class="row"><button class="deny" name="decision" value="deny" formnovalidate>Cancel</button><button class="allow" name="decision" value="allow">Allow</button></div>
+<small>You can disconnect any time in Connect: Trackers, Use with Claude, Disconnect Claude everywhere.</small>
+</form></body></html>"""
+    return HTMLResponse(page, headers={"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'", "Cache-Control": "no-store"})
+
+
+def _check_auth_request(p: dict):
+    """Returns (client, error_text). Errors before a trusted redirect_uri is known are shown, never redirected."""
+    client = _client(str(p.get("client_id") or ""))
+    if not client:
+        return None, "Unknown app. Remove the connector and add it again."
+    if p.get("redirect_uri") not in json.loads(client["redirect_uris"]):
+        return None, "This app's redirect address isn't registered."
+    return client, ""
+
+
+def _redirect(uri: str, **params) -> RedirectResponse:
+    sep = "&" if "?" in uri else "?"
+    return RedirectResponse(uri + sep + urlencode({k: v for k, v in params.items() if v}), 302)
+
+
+@app.get("/oauth/authorize")
+def oauth_authorize(request: Request):
+    p = dict(request.query_params)
+    client, err = _check_auth_request(p)
+    if not client:
+        return HTMLResponse(f"<p style='font-family:system-ui;padding:2rem'>{_html.escape(err)}</p>", 400)
+    if p.get("response_type") != "code":
+        return _redirect(p["redirect_uri"], error="unsupported_response_type", state=p.get("state"))
+    if not p.get("code_challenge") or p.get("code_challenge_method", "S256") != "S256":
+        return _redirect(p["redirect_uri"], error="invalid_request", error_description="PKCE S256 required", state=p.get("state"))
+    return _consent_page(client["name"], p)
+
+
+@app.post("/oauth/authorize")
+async def oauth_authorize_post(request: Request):
+    form = await request.form()
+    p = {k: str(form.get(k) or "") for k in _AUTH_PARAMS}
+    client, err = _check_auth_request(p)
+    if not client:
+        return HTMLResponse(f"<p style='font-family:system-ui;padding:2rem'>{_html.escape(err)}</p>", 400)
+    if form.get("decision") != "allow":
+        return _redirect(p["redirect_uri"], error="access_denied", state=p["state"])
+    email = norm_email(str(form.get("email") or ""))
+    now = time.time()
+    fails = [t for t in _login_fails.get(email, []) if now - t < 600]
+    if len(fails) >= 8:
+        return _consent_page(client["name"], p, "Too many attempts. Wait a few minutes and try again.", email)
+    with db() as c:
+        row = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+    if not row or not verify_pw(str(form.get("password") or ""), row["pw_hash"]):
+        _login_fails[email] = fails + [now]
+        return _consent_page(client["name"], p, "Incorrect email or password.", email)
+    _login_fails.pop(email, None)
+    code = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute("DELETE FROM oauth_codes WHERE expires_at < ?", (now,))
+        c.execute("INSERT INTO oauth_codes VALUES (?,?,?,?,?,?)",
+                  (code, client["id"], row["id"], p["redirect_uri"], p["code_challenge"], now + 300))
+    return _redirect(p["redirect_uri"], code=code, state=p["state"])
+
+
+def _token_error(error: str, desc: str = "", status: int = 400) -> JSONResponse:
+    return JSONResponse({"error": error, "error_description": desc}, status, headers={"Cache-Control": "no-store"})
+
+
+def _issue_pair(client_id: str, uid: str) -> JSONResponse:
+    access = issue_token(uid, "mcp")
+    refresh = secrets.token_urlsafe(40)
+    with db() as c:
+        c.execute("INSERT INTO oauth_refresh VALUES (?,?,?,?,?)", (refresh, client_id, uid, access, time.time()))
+    return JSONResponse({"access_token": access, "token_type": "Bearer", "refresh_token": refresh, "scope": "trackers"},
+                        headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+
+
+@app.post("/oauth/token")
+async def oauth_token(request: Request):
+    form = await request.form()
+    f = {k: str(v) for k, v in form.items()}
+    cid = f.get("client_id", "")
+    auth = request.headers.get("authorization", "")
+    if not cid and auth.lower().startswith("basic "):
+        try:
+            cid = _b64.b64decode(auth[6:]).decode().split(":", 1)[0]
+        except Exception:
+            pass
+    if not _client(cid):
+        return _token_error("invalid_client", "Unknown client", 401)
+    grant = f.get("grant_type")
+    if grant == "authorization_code":
+        with db() as c:
+            row = c.execute("SELECT * FROM oauth_codes WHERE code=?", (f.get("code", ""),)).fetchone()
+            c.execute("DELETE FROM oauth_codes WHERE code=?", (f.get("code", ""),))  # single use
+        if not row or row["expires_at"] < time.time() or row["client_id"] != cid:
+            return _token_error("invalid_grant", "Code is invalid or expired")
+        if f.get("redirect_uri") and f["redirect_uri"] != row["redirect_uri"]:
+            return _token_error("invalid_grant", "redirect_uri mismatch")
+        verifier = f.get("code_verifier", "")
+        digest = _b64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        if not verifier or not hmac.compare_digest(digest, row["challenge"]):
+            return _token_error("invalid_grant", "PKCE verification failed")
+        return _issue_pair(cid, row["user_id"])
+    if grant == "refresh_token":
+        with db() as c:
+            row = c.execute("SELECT * FROM oauth_refresh WHERE token=?", (f.get("refresh_token", ""),)).fetchone()
+            if not row or row["client_id"] != cid:
+                return _token_error("invalid_grant", "Refresh token is invalid")
+            c.execute("DELETE FROM oauth_refresh WHERE token=?", (row["token"],))  # rotate
+            c.execute("DELETE FROM tokens WHERE token=?", (row["access_token"],))
+        return _issue_pair(cid, row["user_id"])
+    return _token_error("unsupported_grant_type")
+
+
+@app.post("/oauth/revoke")
+async def oauth_revoke(request: Request):
+    form = await request.form()
+    tok = str(form.get("token") or "")
+    with db() as c:
+        r = c.execute("SELECT access_token FROM oauth_refresh WHERE token=? OR access_token=?", (tok, tok)).fetchone()
+        if r:
+            c.execute("DELETE FROM tokens WHERE token=?", (r["access_token"],))
+            c.execute("DELETE FROM oauth_refresh WHERE access_token=?", (r["access_token"],))
+        else:
+            c.execute("DELETE FROM tokens WHERE token=? AND kind='mcp'", (tok,))
+    return Response(status_code=200)
 
 
 # ---------- meeting media token (LiveKit SFU) ----------

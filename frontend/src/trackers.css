@@ -278,3 +278,5 @@ tr:hover .tk-num-n { display: none; }
 .tk-code .icon-btn { position: absolute; top: 4px; right: 4px; }
 .warn-text { color: var(--accent); }
 @media (max-width: 760px) { .tk-head-actions { justify-content: stretch; } .tk-head-actions .btn { flex: 1; justify-content: center; } }
+.tk-sub { font-size: .9rem; font-weight: 600; margin: .2rem 0 -.4rem; }
+.tk-claude { max-height: calc(100vh - 40px); overflow-y: auto; }

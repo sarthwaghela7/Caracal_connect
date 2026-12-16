@@ -99,10 +99,10 @@ function UseWithClaude({ onClose }) {
     try { const r = await api('/mcp/keys', { method: 'DELETE' }); setRevoked(r.revoked); setKey('') } catch (e) { setError(e.message) }
   }
   const copy = async (what, text) => { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(''), 1500) }
-  const Block = ({ id, text }) => (
+  const Block = ({ id, text, always }) => (
     <div className="tk-code">
       <pre>{text}</pre>
-      <button type="button" className="icon-btn" disabled={!key} onClick={() => copy(id, text)} aria-label="Copy" title={key ? 'Copy' : 'Create a key first'}>
+      <button type="button" className="icon-btn" disabled={!key && !always} onClick={() => copy(id, text)} aria-label="Copy" title={key || always ? 'Copy' : 'Create a key first'}>
         {copied === id ? <Check size={18} /> : <Copy size={18} />}
       </button>
     </div>
@@ -112,6 +112,12 @@ function UseWithClaude({ onClose }) {
       <div className="card modal tk-new tk-claude" onClick={(e) => e.stopPropagation()}>
         <div className="row between"><h3>Use trackers with Claude</h3><button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><X size={22} /></button></div>
         <p className="muted small">Claude can list, create, edit, share and delete your trackers, with the same access you have. Changes show up live in the app.</p>
+        <h4 className="tk-sub">claude.ai and the Claude apps (Projects too)</h4>
+        <ol className="tk-steps">
+          <li>In Claude open <b>Settings → Connectors → Add custom connector</b>, name it Caracal Connect and paste:<Block id="url" text={url} always /></li>
+          <li>Click <b>Connect</b>, sign in with your Connect email and password, then <b>Allow</b>. Turn it on in your project’s chats from the tools menu.</li>
+        </ol>
+        <h4 className="tk-sub">Claude Code, Claude Desktop config, Cursor (with a key)</h4>
         <ol className="tk-steps">
           <li>
             <b>Create a personal key</b>
@@ -125,7 +131,7 @@ function UseWithClaude({ onClose }) {
         <p className="muted small">Then ask, for example: “In Launch plan, mark every overdue task as Blocked and share it with priya@company.com as an editor.”</p>
         {error && <p className="error">{error}</p>}
         <div className="row between">
-          <button type="button" className="btn ghost small" onClick={revoke}>Revoke all my Claude keys</button>
+          <button type="button" className="btn ghost small" onClick={revoke}>Disconnect Claude everywhere</button>
           {revoked != null && <span className="small muted">{revoked} key{revoked === 1 ? '' : 's'} revoked</span>}
         </div>
       </div>
