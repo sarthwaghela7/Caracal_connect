@@ -94,3 +94,7 @@ In a meeting (More options → Backgrounds and effects) or before joining, peopl
 ## Recording
 
 Anyone in a meeting can record it; the file is saved on their own device. Before recording starts, everyone in the call is told who is recording, a red notice stays at the top until it stops, and people about to join see it too.
+
+## Meeting sounds
+
+The host hears a doorbell when someone is in the waiting room, and a small blip when someone comes in. Everyone hears a short welcome chime when they get into a meeting themselves. The sounds use the speaker picked in Settings, and aren't sent to the call or saved in recordings.

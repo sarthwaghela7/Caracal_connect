@@ -19,6 +19,7 @@ import { useMedia } from '../meet/useMedia.js'
 import { hasEffects } from '../meet/backgrounds.js'
 import { useLevel } from '../meet/useLevel.js'
 import { useRecorder } from '../meet/useRecorder.js'
+import { closeSounds, playSound, unlockSounds } from '../meet/sounds.js'
 
 const GAP = 8
 const TERMINAL = ['error', 'denied', 'removed', 'replaced', 'left', 'ended']
@@ -188,6 +189,7 @@ export default function Room() {
   const peersRef = useRef(peers); peersRef.current = peers
   const panelRef = useRef(panel); panelRef.current = panel
   const actions = useRef({})
+  const heard = useRef({ host: false, welcomed: false, waiting: [] }) // what sounds depend on; the socket handler can't see fresh state
   const [diag, setDiag] = useState([])
   const log = useCallback((line) => {
     const t = new Date().toLocaleTimeString([], { hour12: false })
@@ -289,6 +291,8 @@ export default function Room() {
         setPeers(Object.fromEntries(m.peers.map((p) => [p.id, p])))
         setPhase('in'); setReconnecting(false); retry.current = 0
         setHostId(m.host_id); setWaitingRoom(m.waiting_room)
+        heard.current.host = m.host_id === user.id
+        if (!heard.current.welcomed) { heard.current.welcomed = true; actions.current.sound('welcome') } // not on reconnects
         setJoinedAt((t) => t || Date.now())
         const s = media.streamRef.current
         send({ type: 'state', audio: !!s.getAudioTracks()[0]?.enabled, video: !!s.getVideoTracks()[0]?.enabled, screen: !!screenTrack.current, hand: actions.current.hand, recording: actions.current.recording })
@@ -298,11 +302,20 @@ export default function Room() {
         connectMedia()
         break
       }
-      case 'lobby': setLobby(m.list); break
+      case 'lobby': { // only the host gets this
+        const waiting = m.list.map((p) => p.id)
+        if (waiting.some((id) => !heard.current.waiting.includes(id))) actions.current.sound('knock')
+        heard.current.waiting = waiting
+        setLobby(m.list)
+        break
+      }
       case 'settings': setWaitingRoom(m.waiting_room); break
       case 'force-mute': actions.current.forceMute(); break
       case 'peer-joined':
-        if (!peersRef.current[m.peer.id]) toast(`${m.peer.name} joined`)
+        if (!peersRef.current[m.peer.id]) {
+          toast(`${m.peer.name} joined`)
+          if (heard.current.host) actions.current.sound('enter')
+        }
         patchPeer(m.peer.id, m.peer)
         break
       case 'peer-state':
@@ -364,6 +377,7 @@ export default function Room() {
       ws.current?.close()
       lk.current?.disconnect(); lk.current = null
       screenTrack.current?.stop()
+      closeSounds()
     }
   }, [code, connect])
 
@@ -381,7 +395,7 @@ export default function Room() {
     return () => clearInterval(t)
   }, [phase, code])
 
-  const join = () => { setPhase('connecting'); connect() }
+  const join = () => { unlockSounds(); setPhase('connecting'); connect() }
   const leave = () => {
     rec.stop()
     phaseRef.current = 'left'
@@ -410,6 +424,7 @@ export default function Room() {
   useEffect(() => { if (phase === 'in' && media.error) toast(media.error) }, [media.error])
   actions.current.forceMute = () => { if (media.streamRef.current.getAudioTracks()[0]?.enabled) { setMic(false); toast('The host muted you') } }
   actions.current.hand = hand
+  actions.current.sound = (name) => playSound(name, media.selected.audiooutput)
   const toggleHand = () => { setHand(!hand); send({ type: 'state', hand: !hand }) }
 
   const stopScreen = () => {
