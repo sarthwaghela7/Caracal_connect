@@ -227,7 +227,7 @@ export default function Room() {
 
   const QUALITY = { [ConnectionQuality.Excellent]: 'good', [ConnectionQuality.Good]: 'good', [ConnectionQuality.Poor]: 'fair', [ConnectionQuality.Lost]: 'poor' }
 
-  /** One stream per person: their mic + (their screen if presenting, else their camera). */
+  /** Two streams per person: mic + camera, and their screen while they present. Unchanged ones are kept, so nothing blinks. */
   const syncRemote = (part) => {
     let aud; let cam; let scr
     part.trackPublications.forEach((pub) => {
@@ -237,7 +237,11 @@ export default function Room() {
       else if (pub.source === Track.Source.ScreenShare) scr = t
       else if (pub.kind === 'video') cam = t
     })
-    patchRtc(part.identity, { stream: new MediaStream([aud, scr || cam].filter(Boolean)), conn: 'connected' })
+    const keep = (old, tracks) => (old && old.getTracks().length === tracks.length && tracks.every((t) => old.getTracks().includes(t)) ? old : new MediaStream(tracks))
+    setRtc((s) => {
+      const was = s[part.identity]
+      return { ...s, [part.identity]: { ...was, conn: 'connected', stream: keep(was?.stream, [aud, cam].filter(Boolean)), screenStream: scr ? keep(was?.screenStream, [scr]) : null } }
+    })
   }
 
   const connectMedia = async () => {
@@ -457,11 +461,14 @@ export default function Room() {
 
   // ---------- participants & layout ----------
   const screenStream = useMemo(() => (screen && screenTrack.current ? new MediaStream([screenTrack.current]) : null), [screen])
-  const me = { rear: media.facing === 'environment', id: user.id, name: user.name, audio: media.audio, video: media.video, screen, hand, stream: screen ? screenStream : media.stream }
+  const me = { rear: media.facing === 'environment', id: user.id, name: user.name, audio: media.audio, video: media.video, screen, hand, stream: media.stream, screenStream }
   const others = Object.values(peers).map((p) => ({ conn: 'connecting', ...rtc[p.id], ...p }))
   const everyone = [me, ...others]
+  // a shared screen is a tile of its own, next to the camera of the person sharing it
+  const shares = [...others, me].filter((p) => p.screen).map((p) => ({ id: `${p.id}:screen`, owner: p.id, share: true, name: p.name, audio: true, conn: p.conn, quality: p.quality, stream: p.screenStream }))
+  const tiles = [...shares, ...[...everyone].sort((a, b) => !!b.screen - !!a.screen)]
 
-  const tilesRef = useRef([]); tilesRef.current = everyone.map((p) => ({ key: p.id, name: p.name, stream: p.stream, hasVideo: !!p.video || !!p.screen }))
+  const tilesRef = useRef([]); tilesRef.current = tiles.map((p) => ({ key: p.id, name: p.share ? `${p.name}’s screen` : p.name, stream: p.stream, share: p.share, hasVideo: !!p.video || !!p.share }))
   const rec = useRecorder(() => tilesRef.current)
   actions.current.recording = rec.recording
   const wasRecording = useRef(false)
@@ -491,30 +498,29 @@ export default function Room() {
     if (remote) setLastSpeaker(remote)
   }, [speaking])
 
-  const pin = everyone.find((p) => p.id === pinned) ? pinned : null
-  const presenter = others.find((p) => p.screen) || (screen ? me : null)
+  const pin = tiles.find((p) => p.id === pinned) ? pinned : null
   // with someone else in the call, my own video floats (draggable / minimizable) instead of taking a grid slot
   const selfFloat = floatPref && others.length > 0 && !screen && pin !== user.id
-  const layoutPeople = selfFloat ? others : everyone
-  const mainId = pin || presenter?.id || (peers[lastSpeaker] ? lastSpeaker : others[0]?.id) || user.id
+  const layoutPeople = selfFloat ? tiles.filter((p) => p.id !== user.id) : tiles
+  const mainId = pin || shares[0]?.id || (peers[lastSpeaker] ? lastSpeaker : others[0]?.id) || user.id
 
   let mode = layout
-  if (layout === 'auto') mode = pin || presenter ? 'sidebar' : others.length === 1 ? 'pip' : 'tiled'
+  if (layout === 'auto') mode = pin || shares.length ? 'sidebar' : others.length === 1 ? 'pip' : 'tiled'
   if ((mode === 'tiled' || mode === 'pip') && pin) mode = 'sidebar'
-  if (everyone.length === 1) mode = 'tiled'
+  if (tiles.length === 1) mode = 'tiled'
   if (selfFloat && mode === 'pip' && others.length > 1) mode = 'tiled'
 
   const [stageRef, stageSize] = useSize()
   const grid = useGrid(stageSize, layoutPeople.length, GAP)
-  const ordered = [...layoutPeople].sort((a, b) => (b.hand - a.hand) || (speaking.has(b.id) - speaking.has(a.id)))
+  const ordered = [...layoutPeople].sort((a, b) => (!!b.share - !!a.share) || (!!b.screen - !!a.screen) || (!!b.hand - !!a.hand) || (speaking.has(b.id) - speaking.has(a.id)))
   const overflow = layoutPeople.length - grid.visible
   const gridTiles = overflow > 0 ? ordered.slice(0, grid.visible - 1) : layoutPeople
 
   const removePeer = (p) => { if (confirm(`Remove ${p.name} from the meeting?`)) send({ type: 'remove', id: p.id }) }
   const tileProps = (p, extra = {}) => ({
-    key: p.id, p, local: p.id === user.id, speaking: speaking.has(p.id), pinned: pin === p.id, isHost,
+    key: p.id, p, local: (p.owner || p.id) === user.id, speaking: speaking.has(p.id), pinned: pin === p.id, isHost,
     quality: p.quality, conn: p.conn,
-    onFlip: p.id === user.id && media.canFlip && media.video && !screen ? flipCam : null,
+    onFlip: p.id === user.id && media.canFlip && media.video ? flipCam : null,
     onPin: () => togglePin(p.id), onMute: () => send({ type: 'mute', id: p.id }), onRemove: () => removePeer(p),
     ...extra,
   })
@@ -599,7 +605,7 @@ export default function Room() {
   }
 
   // ---------- meeting ----------
-  const mainP = everyone.find((p) => p.id === mainId) || me
+  const mainP = tiles.find((p) => p.id === mainId) || me
   const strip = layoutPeople.filter((p) => p.id !== mainP.id)
 
   return (
@@ -719,6 +725,7 @@ export default function Room() {
                         <div className="ellipsis">{p.name}{p.id === user.id && ' (You)'}</div>
                         <div className="muted small row" style={{ gap: 6 }}>
                           {p.id === hostId && <span>Meeting host</span>}
+                          {p.screen && <span>Presenting</span>}
                           {p.id !== user.id && p.conn !== 'connected' && <span>{p.conn === 'reconnecting' ? 'Reconnecting…' : 'Connecting…'}</span>}
                           {p.id !== user.id && p.conn === 'connected' && <Quality q={p.quality} />}
                         </div>
@@ -823,7 +830,7 @@ export default function Room() {
                       <button className="pop-item" onClick={toggleRec}><span className="msym" style={{ color: 'var(--danger)' }}>{rec.recording ? 'stop_circle' : 'fiber_manual_record'}</span><div>{rec.recording ? 'Stop recording' : 'Record meeting'}<div className="muted small">{rec.recording ? 'Saves the video to this device' : 'Everyone is told. Saved to this device'}</div></div></button>
                       <button className="pop-item" onClick={toggleFullscreen}><Expand size={18} /><div>{document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</div></button>
                       <button className="pop-item" onClick={() => { copyLink(); setMenu(null); toast('Meeting link copied') }}><Copy size={18} /><div>Copy meeting link</div></button>
-                      {pin && <button className="pop-item" onClick={() => { setPinned(null); setMenu(null) }}><PinOff size={18} /><div>Unpin {everyone.find((p) => p.id === pin)?.name}</div></button>}
+                      {pin && <button className="pop-item" onClick={() => { setPinned(null); setMenu(null) }}><PinOff size={18} /><div>Unpin {tiles.filter((p) => p.id === pin).map((p) => (p.share ? `${p.name}’s screen` : p.name))}</div></button>}
                       <button className="pop-item" onClick={() => { setModal('diag'); setMenu(null) }}><Sparkles size={18} /><div>Connection details<div className="muted small">Troubleshoot audio / video</div></div></button>
                       <button className="pop-item" onClick={() => { setModal('shortcuts'); setMenu(null) }}><Keyboard size={18} /><div>Keyboard shortcuts</div></button>
                       <button className="pop-item" onClick={() => { setModal('settings'); setMenu(null) }}><Cog size={18} /><div>Settings<div className="muted small">Microphone, speaker, camera</div></div></button>

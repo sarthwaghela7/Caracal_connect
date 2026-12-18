@@ -30,9 +30,9 @@ export default function Tile({ p, local, speaking, pinned, isHost, quality, conn
     measure()
     return () => { v.removeEventListener('loadedmetadata', measure); v.removeEventListener('resize', measure); ro.disconnect() }
   }, [p.stream])
-  const fitAll = p.screen || (shape.portraitVideo && shape.wideTile)
+  const fitAll = p.share || (shape.portraitVideo && shape.wideTile)
 
-  const showVideo = !!p.stream && (p.video || p.screen) && p.stream.getVideoTracks().length > 0
+  const showVideo = !!p.stream && (p.video || p.share) && p.stream.getVideoTracks().length > 0
   const fullscreen = () => (document.fullscreenElement ? document.exitFullscreen() : root.current?.requestFullscreen?.())
   const status = !local && (conn === 'reconnecting' ? 'Reconnecting…' : conn === 'connecting' ? 'Connecting…' : null)
 
@@ -40,8 +40,8 @@ export default function Tile({ p, local, speaking, pinned, isHost, quality, conn
     <div ref={root} className={`tile ${speaking && p.audio ? 'speaking' : ''} ${className}`} style={style} onDoubleClick={fullscreen}>
       {/* Always muted: remote audio plays through dedicated <audio> elements. */}
       <video ref={ref} autoPlay playsInline muted
-        className={`${local && !p.screen && !p.rear ? 'mirror' : ''} ${fitAll ? 'contain' : ''} ${showVideo ? '' : 'hidden'}`} />
-      {!showVideo && <div className="tile-avatar"><Avatar id={p.id} name={p.name} size="lg" /></div>}
+        className={`${local && !p.share && !p.rear ? 'mirror' : ''} ${fitAll ? 'contain' : ''} ${showVideo ? '' : 'hidden'}`} />
+      {!showVideo && <div className="tile-avatar"><Avatar id={p.owner || p.id} name={p.name} size="lg" /></div>}
       {onFlip && <button className="tile-flip" onClick={(e) => { e.stopPropagation(); onFlip() }} onDoubleClick={(e) => e.stopPropagation()} title="Switch camera"><span className="msym">flip_camera_android</span></button>}
       {status && <div className="tile-status"><span className="spinner sm" /> {status}</div>}
 
@@ -52,14 +52,14 @@ export default function Tile({ p, local, speaking, pinned, isHost, quality, conn
 
       <div className="label">
         {!local && <Quality q={quality} />}
-        {p.screen && <MonitorUp size={14} />}
-        <span className="ellipsis">{p.name}{local ? ' (You)' : ''}{p.screen ? ' is presenting' : ''}</span>
+        {p.share && <MonitorUp size={14} />}
+        <span className="ellipsis">{p.share ? (local ? 'Your screen' : `${p.name}’s screen`) : `${p.name}${local ? ' (You)' : ''}`}</span>
       </div>
 
       <div className="tile-actions">
         <button title={pinned ? 'Unpin' : 'Pin'} onClick={onPin}>{pinned ? <PinOff size={16} /> : <Pin size={16} />}</button>
         <button title="Full screen" onClick={fullscreen}><Maximize2 size={16} /></button>
-        {isHost && !local && (
+        {isHost && !local && !p.share && (
           <>
             <button title="Mute for everyone" disabled={!p.audio} onClick={onMute}><MicOff size={16} /></button>
             <button title="Remove from meeting" onClick={onRemove}><UserX size={16} /></button>

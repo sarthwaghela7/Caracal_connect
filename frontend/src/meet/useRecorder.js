@@ -5,7 +5,8 @@ const W = 1280, H = 720
 /**
  * Records the whole meeting in the browser: every video tile composited on a canvas plus
  * a mix of everyone's audio. The file is saved to this device when recording stops.
- * `getTiles()` returns [{ name, stream }] for everyone currently in the call (incl. you).
+ * `getTiles()` returns [{ key, name, stream, hasVideo, share }] for everyone currently in the call (incl. you),
+ * plus one `share` tile per shared screen, which gets most of the picture.
  */
 export function useRecorder(getTiles) {
   const [recording, setRecording] = useState(false)
@@ -36,15 +37,18 @@ export function useRecorder(getTiles) {
       const tiles = getRef.current()
       // audio: connect each remote/local stream once (mic of "me" is included so your voice is recorded)
       tiles.forEach((t) => {
-        if (!t.stream || srcs.has(t.stream.id) || !t.stream.getAudioTracks().length) return
-        try { const n = ctx.createMediaStreamSource(new MediaStream(t.stream.getAudioTracks())); n.connect(dest); srcs.set(t.stream.id, n) } catch {}
+        const mic = t.stream?.getAudioTracks()[0] // by track: the stream object changes when a camera goes on or off
+        if (!mic || srcs.has(mic.id)) return
+        try { const n = ctx.createMediaStreamSource(new MediaStream([mic])); n.connect(dest); srcs.set(mic.id, n) } catch {}
       })
       g.fillStyle = '#14110d'; g.fillRect(0, 0, W, H)
       const n = Math.max(1, tiles.length)
       const cols = Math.ceil(Math.sqrt(n * (W / H))); const rows = Math.ceil(n / cols)
-      const cw = W / cols, ch = H / rows
+      const big = n > 1 && tiles.some((t) => t.share), side = W * 0.2 // a shared screen comes first: large, with cameras beside it
       tiles.forEach((t, i) => {
-        const x = (i % cols) * cw, y = Math.floor(i / cols) * ch
+        const sh = Math.min(H / (n - 1), side * 0.75)
+        const [x, y, cw, ch] = !big ? [(i % cols) * (W / cols), Math.floor(i / cols) * (H / rows), W / cols, H / rows]
+          : i === 0 ? [0, 0, W - side, H] : [W - side, (i - 1) * sh, side, sh]
         let v = vids.get(t.key)
         if (t.stream && t.hasVideo && (!v || v.srcObject !== t.stream)) {
           v = v || Object.assign(document.createElement('video'), { muted: true, playsInline: true, autoplay: true })
