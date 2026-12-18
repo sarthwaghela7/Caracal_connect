@@ -90,3 +90,7 @@ In a meeting (More options → Backgrounds and effects) or before joining, peopl
 
 - Templates are 1280×720 JPEGs in `frontend/src/meet/backgrounds/`, listed in `frontend/src/meet/backgrounds.js`.
 - `@mediapipe/tasks-vision` is pinned to 0.10.21. Version 1.x sends usage metrics to Google and asks apps to get users' consent, so don't upgrade it without deciding on that.
+
+## Recording
+
+Anyone in a meeting can record it; the file is saved on their own device. Before recording starts, everyone in the call is told who is recording, a red notice stays at the top until it stops, and people about to join see it too.

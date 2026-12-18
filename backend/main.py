@@ -1226,6 +1226,7 @@ def get_room(code: str, user: dict = Depends(current_user)):
     data = dict(row)
     st = hub.rooms.get(code)
     data["participants"] = len(st.peers) if st else 0
+    data["recording"] = any(p["recording"] for p in st.peers.values()) if st else False  # shown before joining
     return data
 
 
@@ -2688,7 +2689,7 @@ class Hub:
 
 
 hub = Hub()
-STATE_KEYS = ("audio", "video", "screen", "hand")
+STATE_KEYS = ("audio", "video", "screen", "hand", "recording")
 
 
 def public(uid: str, p: dict) -> dict:
@@ -2718,7 +2719,7 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
         await hub.raw(old["ws"], {"type": "replaced"})
 
     state = {"ws": ws, "name": user["name"], "guest_email": contact[0] if contact else None,
-             "audio": True, "video": True, "screen": False, "hand": False}
+             "audio": True, "video": True, "screen": False, "hand": False, "recording": False}
     if is_host or not st.waiting_room or uid in st.admitted:
         await hub.admit(st, uid, state)
     else:

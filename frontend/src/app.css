@@ -124,7 +124,10 @@ kbd { padding: .2rem .5rem; border: 1px solid var(--line); border-bottom-width: 
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pill.warn { background: var(--danger-bg); color: var(--danger); }
 .pill.rec { border: 0; background: var(--danger-bg); color: var(--danger); font: inherit; font-size: .8rem; font-weight: 500; cursor: pointer; }
-.rec-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--danger); animation: recblink 1.2s infinite; }
+.pill.rec.told { cursor: default; min-width: 0; max-width: min(46vw, 320px); } .prejoin-info .pill.rec.told { max-width: 100%; margin: 0; }
+.only-sm { display: none; }
+@media (max-width: 640px) { .only-sm { display: inline; } }
+.rec-dot { flex-shrink: 0; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--danger); animation: recblink 1.2s infinite; }
 @keyframes recblink { 50% { opacity: .25; } }
 .status { display: inline-flex; align-items: center; gap: .35rem; flex-shrink: 0; height: 22px; padding: 0 .6rem; border-radius: 6px; font-size: .72rem; font-weight: 500; letter-spacing: .02em; white-space: nowrap; }
 .status.live { background: var(--ok); color: var(--on-ok); }

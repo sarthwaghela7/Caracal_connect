@@ -287,7 +287,9 @@ export default function Room() {
         setHostId(m.host_id); setWaitingRoom(m.waiting_room)
         setJoinedAt((t) => t || Date.now())
         const s = media.streamRef.current
-        send({ type: 'state', audio: !!s.getAudioTracks()[0]?.enabled, video: !!s.getVideoTracks()[0]?.enabled, screen: !!screenTrack.current, hand: actions.current.hand })
+        send({ type: 'state', audio: !!s.getAudioTracks()[0]?.enabled, video: !!s.getVideoTracks()[0]?.enabled, screen: !!screenTrack.current, hand: actions.current.hand, recording: actions.current.recording })
+        const taping = m.peers.filter((p) => p.recording)
+        if (taping.length) toast(`This meeting is being recorded by ${taping.map((p) => p.name).join(', ')}`)
         phaseRef.current = 'in'
         connectMedia()
         break
@@ -301,6 +303,7 @@ export default function Room() {
         break
       case 'peer-state':
         if (m.peer.hand && !peersRef.current[m.peer.id]?.hand) toast(`${m.peer.name} raised a hand`)
+        if (!!m.peer.recording !== !!peersRef.current[m.peer.id]?.recording) toast(`${m.peer.name} ${m.peer.recording ? 'started' : 'stopped'} recording this meeting`)
         patchPeer(m.peer.id, m.peer)
         break
       case 'peer-left': {
@@ -367,9 +370,9 @@ export default function Room() {
     return () => clearInterval(t)
   }, [phase])
 
-  // refresh participant count on the pre-join screen
+  // refresh participant count and recording notice until we're in
   useEffect(() => {
-    if (phase !== 'prejoin') return
+    if (phase !== 'prejoin' && phase !== 'waiting') return
     const t = setInterval(() => api(`/rooms/${code}`).then(setRoom).catch(() => {}), 5000)
     return () => clearInterval(t)
   }, [phase, code])
@@ -460,11 +463,23 @@ export default function Room() {
 
   const tilesRef = useRef([]); tilesRef.current = everyone.map((p) => ({ key: p.id, name: p.name, stream: p.stream, hasVideo: !!p.video || !!p.screen }))
   const rec = useRecorder(() => tilesRef.current)
+  actions.current.recording = rec.recording
+  const wasRecording = useRef(false)
+  useEffect(() => { // however it ends (button, browser stopping it), take the notice down
+    if (wasRecording.current && !rec.recording) send({ type: 'state', recording: false })
+    wasRecording.current = rec.recording
+  }, [rec.recording])
+  const recorders = others.filter((p) => p.recording)
   const toggleRec = async () => {
     setMenu(null)
     if (rec.recording) return rec.stop()
     if (!rec.supported) return toast('Recording isn’t supported in this browser')
-    if (await rec.start()) toast('Recording started. It saves to this device when you stop.')
+    // tell everyone first: nothing is recorded unless the notice went out
+    if (ws.current?.readyState !== 1) return toast('You’re reconnecting. Try recording again in a moment.')
+    send({ type: 'state', recording: true })
+    const ok = await rec.start().catch(() => false)
+    if (!ok) { send({ type: 'state', recording: false }); return toast('Recording couldn’t start') }
+    toast('Recording started. Everyone in the meeting has been told. It saves to this device when you stop.')
   }
 
   const speaking = useSpeaking(useMemo(
@@ -560,6 +575,7 @@ export default function Room() {
                 <h1>Ready to join?</h1>
                 <p className="muted">{room?.title}</p>
                 <p className="muted small">{!room ? ' ' : n === 0 ? 'No one else is here yet' : n === 1 ? '1 person is in this call' : `${n} people are in this call`}</p>
+                {room?.recording && <p className="pill rec told" role="status"><i className="rec-dot" /> This meeting is being recorded</p>}
                 {media.error && <p className="error small">{media.error}</p>}
                 <button className="btn primary big" onClick={join} disabled={!room || !media.stream}>{hostView ? 'Join now' : 'Ask to join'}</button>
                 <button className="btn ghost" onClick={leave}>Back to home</button>
@@ -571,6 +587,7 @@ export default function Room() {
                 <div className="spinner" />
                 <h2>{hostPresent ? 'Asking to be let in…' : 'Waiting for the host'}</h2>
                 <p className="muted small">{hostPresent ? 'You’ll join the call when someone lets you in.' : 'You’ll be asked to be let in once the host joins.'}</p>
+                {room?.recording && <p className="pill rec told" role="status"><i className="rec-dot" /> This meeting is being recorded</p>}
                 <button className="btn" onClick={leave}>Cancel</button>
               </>
             )}
@@ -597,6 +614,7 @@ export default function Room() {
         </div>
         <div className="row">
           {rec.recording && <button className="pill rec" onClick={rec.stop} title="Stop recording"><i className="rec-dot" /> REC {fmtDuration(rec.secs * 1000)}</button>}
+          {recorders.length > 0 && <span className="pill rec told" role="status" title={`Being recorded by ${recorders.map((p) => p.name).join(', ')}`}><i className="rec-dot" /><span className="only-sm">Recording</span><span className="ellipsis hide-sm">{recorders.length === 1 ? `${recorders[0].name} is recording` : `${recorders.length} people are recording`}</span></span>}
           {(reconnecting || !online) && <span className="pill warn"><WifiOff size={14} /> {online ? 'Reconnecting…' : 'You’re offline'}</span>}
           {!reconnecting && online && others.length > 0 && <span className="pill"><Quality q={myQuality} /> <span className="hide-sm">{myQuality === 'good' ? 'Connection good' : myQuality === 'fair' ? 'Connection unstable' : 'Connection poor'}</span></span>}
         </div>
@@ -802,7 +820,7 @@ export default function Room() {
                       <button className="pop-item" onClick={() => setMenu('layout')}><LayoutGrid size={18} /><div>Change layout<div className="muted small">{LAYOUTS.find((l) => l.id === layout)?.label}</div></div></button>
                       <button className="pop-item" onClick={() => { const v = !floatPref; setFloatPref(v); localStorage.setItem('floatSelf', v ? '1' : '0'); setMenu(null) }}><span className="msym">picture_in_picture_alt</span><div>{floatPref ? 'Show my video in the grid' : 'Float my video'}<div className="muted small">{floatPref ? 'Instead of a movable window' : 'Movable, minimizable window'}</div></div></button>
                       <button className="pop-item" onClick={() => { setModal('effects'); setMenu(null) }}><Wallpaper size={18} /><div>Backgrounds and effects<div className="muted small">Blur, virtual background, centre my face</div></div></button>
-                      <button className="pop-item" onClick={toggleRec}><span className="msym" style={{ color: 'var(--danger)' }}>{rec.recording ? 'stop_circle' : 'fiber_manual_record'}</span><div>{rec.recording ? 'Stop recording' : 'Record meeting'}<div className="muted small">{rec.recording ? 'Saves the video to this device' : 'Saved to this device as a video file'}</div></div></button>
+                      <button className="pop-item" onClick={toggleRec}><span className="msym" style={{ color: 'var(--danger)' }}>{rec.recording ? 'stop_circle' : 'fiber_manual_record'}</span><div>{rec.recording ? 'Stop recording' : 'Record meeting'}<div className="muted small">{rec.recording ? 'Saves the video to this device' : 'Everyone is told. Saved to this device'}</div></div></button>
                       <button className="pop-item" onClick={toggleFullscreen}><Expand size={18} /><div>{document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</div></button>
                       <button className="pop-item" onClick={() => { copyLink(); setMenu(null); toast('Meeting link copied') }}><Copy size={18} /><div>Copy meeting link</div></button>
                       {pin && <button className="pop-item" onClick={() => { setPinned(null); setMenu(null) }}><PinOff size={18} /><div>Unpin {everyone.find((p) => p.id === pin)?.name}</div></button>}

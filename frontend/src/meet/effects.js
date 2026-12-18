@@ -11,6 +11,7 @@ import wasmBinaryPath from '../../node_modules/@mediapipe/tasks-vision/wasm/visi
 import segmenterModel from './models/selfie_segmenter.tflite?url'
 import faceModel from './models/face_detector.tflite?url'
 import { backgroundImage } from './backgrounds.js'
+import { Matte } from './matte.js'
 
 const wasm = { wasmLoaderPath, wasmBinaryPath }
 const FPS = 30
@@ -23,6 +24,8 @@ const canvas = (w, h, opts) => {
   return [c, c.getContext('2d', opts)]
 }
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
+const ease = (lo, hi, v) => { const t = clamp((v - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t) }
+const resize = (c, w, h) => { if (c.width !== w || c.height !== h) { c.width = w; c.height = h } }
 
 // MediaPipe wants strictly increasing timestamps
 let lastTs = 0
@@ -82,13 +85,17 @@ export class EffectsProcessor {
     ;[this.out, this.ctx] = canvas(1280, 720)
     ;[this.seg, this.segCtx] = canvas(MASK, MASK, { willReadFrequently: true })
     ;[this.mask, this.maskCtx] = canvas(MASK, MASK, { willReadFrequently: true })
+    ;[this.frame, this.frameCtx] = canvas(1280, 720) // the camera picture after centring
+    ;[this.person, this.personCtx] = canvas(1280, 720) // plain cut-out, when WebGL isn't there to refine it
+    ;[this.room, this.roomCtx] = canvas(320, 180)
     ;[this.small, this.smallCtx] = canvas(320, 180)
     ;[this.tiny, this.tinyCtx] = canvas(32, 18)
+    try { this.matte = new Matte(MASK) } catch (e) { console.warn('[effects] simple cut-out:', e.message) }
     ;[this.face, this.faceCtx] = canvas(256, 256, { willReadFrequently: true })
     this.lastBox = null; this.look = 0
     this.maskData = this.maskCtx.createImageData(MASK, MASK)
     this.conf = new Float32Array(MASK * MASK)
-    this.soft = new Float32Array(MASK * MASK)
+    this.sums = new Float64Array((MASK + 1) * (MASK + 1))
   }
 
   /** Load whatever `fx` needs, then switch to it. Until it is ready the previous effect stays on. */
@@ -119,6 +126,7 @@ export class EffectsProcessor {
   stop() {
     this.stopTicker?.()
     this.track?.stop()
+    this.matte?.close()
     if (this.video) { this.video.srcObject = null; this.video.remove() }
   }
 
@@ -137,62 +145,85 @@ export class EffectsProcessor {
   draw() {
     const v = this.video, W = v.videoWidth, H = v.videoHeight
     if (!W || !H) return
-    if (this.out.width !== W || this.out.height !== H) { this.out.width = W; this.out.height = H }
+    resize(this.out, W, H)
     this.follow()
-    const { x, y, z } = this.view
-    const crop = (src, w, h) => [src, x * w, y * h, w / z, h / z] // the same region of the camera or its mask
-    const { ctx, fx } = this
-    if (fx.bg === 'none') { ctx.drawImage(...crop(v, W, H), 0, 0, W, H); return }
+    const { x, y, z } = this.view, { ctx, fx } = this
+    const shot = [v, x * W, y * H, W / z, H / z, 0, 0, W, H]
+    if (fx.bg === 'none') { ctx.drawImage(...shot); return }
 
-    this.cutOut()
-    ctx.save()
-    ctx.globalCompositeOperation = 'copy'
-    ctx.drawImage(...crop(this.mask, MASK, MASK), 0, 0, W, H)
-    ctx.globalCompositeOperation = 'source-in'
-    ctx.drawImage(...crop(v, W, H), 0, 0, W, H)
-    ctx.globalCompositeOperation = 'destination-over'
+    // everything below works on the centred picture, so zooming in also gives the model a closer look
+    resize(this.frame, W, H)
+    this.frameCtx.drawImage(...shot)
+    this.findPerson()
     if (this.image) {
       const iw = this.image.naturalWidth, ih = this.image.naturalHeight, k = Math.max(W / iw, H / ih)
       ctx.drawImage(this.image, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k)
     } else {
       ctx.imageSmoothingQuality = 'high'
-      ctx.drawImage(this.blurred(crop(v, W, H), W, H, fx.bg === 'blur-light' ? 3 : 8), 0, 0, W, H)
+      ctx.drawImage(this.blurredRoom(W, H, fx.bg === 'blur-light' ? 3 : 8), 0, 0, W, H)
     }
-    ctx.restore()
+    ctx.drawImage(this.cutOut(W, H), 0, 0)
   }
 
-  /** Who is person and who is room: writes an alpha mask, softened over time so the edge doesn't flicker. */
-  cutOut() {
-    this.segCtx.drawImage(this.video, 0, 0, MASK, MASK)
+  /** Run the model and tidy its answer into an alpha mask. */
+  findPerson() {
+    this.segCtx.drawImage(this.frame, 0, 0, MASK, MASK)
     const r = this.segmenter.segmentForVideo(this.seg, stamp())
-    const m = r.confidenceMasks[0].getAsFloat32Array(), px = this.maskData.data, c = this.conf
-    for (let i = 0; i < m.length; i++) c[i] += (m[i] - c[i]) * 0.65
+    const m = r.confidenceMasks[0].getAsFloat32Array(), c = this.conf, px = this.maskData.data
+    // steady where little changes (no flicker), immediate where a lot does (no trail behind a moving hand)
+    for (let i = 0; i < m.length; i++) { const d = m[i] - c[i]; c[i] += d * Math.min(1, 0.4 + Math.abs(d)) }
     r.close()
-    // 3x3 average: without it the enlarged mask has visible steps along the edge
-    const s = this.soft, end = MASK * MASK - 1
-    for (let i = 0; i <= end; i++) s[i] = (c[i ? i - 1 : 0] + c[i] + c[i < end ? i + 1 : end]) / 3
-    for (let i = 0; i <= end; i++) {
-      const avg = (s[i >= MASK ? i - MASK : i] + s[i] + s[i + MASK <= end ? i + MASK : i]) / 3
-      const a = clamp((avg - 0.3) / 0.45, 0, 1)
-      px[i * 4 + 3] = a * a * (3 - 2 * a) * 255
+    const N = MASK, R = 8, sums = this.sums, row = N + 1 // running totals make the neighbourhood average cheap
+    for (let y = 0; y < N; y++) for (let x = 0, line = 0; x < N; x++) {
+      line += c[y * N + x]; sums[(y + 1) * row + x + 1] = sums[y * row + x + 1] + line
+    }
+    for (let y = 0; y < N; y++) {
+      const y0 = Math.max(0, y - R), y1 = Math.min(N, y + R + 1)
+      for (let x = 0; x < N; x++) {
+        const x0 = Math.max(0, x - R), x1 = Math.min(N, x + R + 1), v = c[y * N + x]
+        const around = (sums[y1 * row + x1] - sums[y0 * row + x1] - sums[y1 * row + x0] + sums[y0 * row + x0]) / ((y1 - y + R) * (x1 - x0)) // above the picture counts as room: the model sometimes sees a sliver of person there
+        // a doubtful patch deep inside the body is body (a clear gap, such as under an arm, stays open); a lone speck is room
+        const a = Math.max(v, ease(0.72, 0.92, around) * ease(0.1, 0.3, v)) * ease(0.06, 0.22, around)
+        px[(y * N + x) * 4 + 3] = ease(0.1, 0.9, a) * 255
+      }
     }
     this.maskCtx.putImageData(this.maskData, 0, 0)
   }
 
-  blurred(src, W, H, radius) {
-    const { small, smallCtx: s } = this, k = 320 / Math.max(W, H)
-    const w = Math.round(W * k), h = Math.round(H * k)
-    if (small.width !== w || small.height !== h) { small.width = w; small.height = h }
-    // shrink then enlarge: the whole blur on older Safari (no canvas filter), and elsewhere what shows at the filter's faded rim
-    const tw = Math.max(2, Math.round(w / radius)), th = Math.max(2, Math.round(h / radius))
-    if (this.tiny.width !== tw || this.tiny.height !== th) { this.tiny.width = tw; this.tiny.height = th }
-    s.imageSmoothingQuality = this.tinyCtx.imageSmoothingQuality = 'high'
-    s.drawImage(...src, 0, 0, w, h)
-    this.tinyCtx.drawImage(small, 0, 0, tw, th)
-    s.drawImage(this.tiny, 0, 0, w, h)
-    if ('filter' in s) {
+  /** Just the person, on a transparent canvas the size of the video. */
+  cutOut(W, H) {
+    if (this.matte && !this.matte.lost) return this.matte.cut(this.frame, this.maskData.data)
+    const p = this.personCtx
+    resize(this.person, W, H)
+    p.globalCompositeOperation = 'copy'
+    p.drawImage(this.mask, 0, 0, W, H)
+    p.globalCompositeOperation = 'source-in'
+    p.drawImage(this.frame, 0, 0)
+    return this.person
+  }
+
+  /** The room, blurred without the person in it: otherwise their own colours spread into a glow around them. */
+  blurredRoom(W, H, radius) {
+    const k = 320 / Math.max(W, H), w = Math.round(W * k), h = Math.round(H * k)
+    const { room, roomCtx: r, small, smallCtx: s, tiny, tinyCtx: t } = this
+    resize(room, w, h); resize(small, w, h)
+    s.imageSmoothingQuality = t.imageSmoothingQuality = 'high'
+    const spread = (src, size, times) => { // shrink and enlarge; repeating fills the hole from its surroundings
+      const tw = Math.max(2, Math.round(w / size)), th = Math.max(2, Math.round(h / size))
+      resize(tiny, tw, th); t.clearRect(0, 0, tw, th); t.drawImage(src, 0, 0, tw, th)
+      for (let i = 0; i < times; i++) s.drawImage(tiny, 0, 0, w, h)
+    }
+    r.globalCompositeOperation = 'copy'
+    r.drawImage(this.frame, 0, 0, w, h)
+    spread(room, 40, 1) // only seen if the person fills the whole picture
+    r.globalCompositeOperation = 'destination-out'
+    for (const [dx, dy] of [[0, 0], [-4, 0], [4, 0], [0, -4], [0, 4], [-3, -3], [3, -3], [-3, 3], [3, 3]]) r.drawImage(this.mask, dx, dy, w, h)
+    spread(room, 40, 8)
+    spread(room, 16, 4)
+    spread(room, radius, 3)
+    if ('filter' in s) { // missing on older Safari, where the steps above are the whole blur
       s.filter = `blur(${radius}px)`
-      s.drawImage(...src, 0, 0, w, h)
+      for (let i = 0; i < 3; i++) s.drawImage(room, 0, 0)
       s.filter = 'none'
     }
     return small
