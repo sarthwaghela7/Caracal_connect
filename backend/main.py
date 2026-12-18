@@ -209,7 +209,8 @@ SCHEMA += [
     "CREATE INDEX IF NOT EXISTS idx_trows ON tracker_rows(tracker_id, pos)",
 ]
 # Columns added after the first release; older database files get them on boot.
-MIGRATIONS = {"messages": [("reply_to", "INTEGER"), ("edited_at", "REAL"), ("deleted_at", "REAL"), ("meta", "TEXT")],
+MIGRATIONS = {"users": [("contact_email", "TEXT")],  # guests only: the address they typed, unverified
+              "messages": [("reply_to", "INTEGER"), ("edited_at", "REAL"), ("deleted_at", "REAL"), ("meta", "TEXT")],
               "reads": [("last_delivered", "INTEGER NOT NULL DEFAULT 0")],
               "tokens": [("kind", "TEXT NOT NULL DEFAULT 'session'")],
               "rooms": [("seq", "INTEGER NOT NULL DEFAULT 0")]}
@@ -308,7 +309,8 @@ def register(body: RegisterIn):
     uid = secrets.token_hex(8)
     try:
         with db() as c:
-            c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(body.password), time.time()))
+            c.execute("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES (?,?,?,?,?)",
+                      (uid, email, name, hash_pw(body.password), time.time()))
     except sqlite3.IntegrityError:
         raise HTTPException(409, "An account with this email already exists. Log in instead.")
     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
@@ -316,6 +318,8 @@ def register(body: RegisterIn):
 
 class GuestIn(BaseModel):
     name: str
+    email: str
+    room: str
 
 
 GUEST_DOMAIN = "@guest.local"
@@ -326,18 +330,23 @@ def no_guests(user: dict) -> None:
         raise HTTPException(403, "Guests can only join meetings. Create an account to use this.")
 
 
-# Guest login disabled for now. Uncomment to re-enable (frontend button is in pages/Auth.jsx).
-# @app.post("/api/auth/guest")
-# def guest_login(body: GuestIn):
-#     """Temporary account so someone with a meeting link can join without signing up."""
-#     name = body.name.strip()[:60]
-#     if not name:
-#         raise HTTPException(400, "Enter your name")
-#     uid = secrets.token_hex(8)
-#     email = f"guest-{uid}{GUEST_DOMAIN}"
-#     with db() as c:
-#         c.execute("INSERT INTO users VALUES (?,?,?,?,?)", (uid, email, name, hash_pw(secrets.token_urlsafe(24)), time.time()))
-#     return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": email}}
+@app.post("/api/auth/guest")
+def guest_login(body: GuestIn):
+    """Password-less account for someone opening a meeting link: they give an email and a name and can only join meetings.
+    The email is unverified, so it is kept apart from users.email and never gives access to anything tied to that address."""
+    contact = norm_email(body.email)
+    name = body.name.strip()[:60]
+    if not name:
+        raise HTTPException(400, "Enter your name")
+    uid = secrets.token_hex(8)
+    with db() as c:
+        if not c.execute("SELECT 1 FROM rooms WHERE code=?", (body.room,)).fetchone():
+            raise HTTPException(404, "Meeting not found. Check the link.")
+        if c.execute("SELECT 1 FROM users WHERE email=?", (contact,)).fetchone():
+            raise HTTPException(409, "This email already has an account. Sign in to join.")
+        c.execute("INSERT INTO users (id, email, name, pw_hash, created_at, contact_email) VALUES (?,?,?,?,?,?)",
+                  (uid, f"guest-{uid}{GUEST_DOMAIN}", name, hash_pw(secrets.token_urlsafe(24)), time.time(), contact))
+    return {"token": issue_token(uid), "user": {"id": uid, "name": name, "email": f"guest-{uid}{GUEST_DOMAIN}"}}
 
 
 @app.post("/api/auth/login")
@@ -2639,7 +2648,7 @@ class Hub:
     async def push_lobby(self, st: RoomState) -> None:
         """Tell the host who is waiting, and tell waiters whether the host is here."""
         await self.send(st, st.host_id, {
-            "type": "lobby", "list": [{"id": u, "name": p["name"]} for u, p in st.lobby.items()],
+            "type": "lobby", "list": [{"id": u, "name": p["name"], "guest_email": p["guest_email"]} for u, p in st.lobby.items()],
         })
         for p in list(st.lobby.values()):
             await self.raw(p["ws"], {"type": "waiting", "host_present": st.host_id in st.peers})
@@ -2691,6 +2700,7 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
     user = user_for_token(token)
     with db() as c:
         row = c.execute("SELECT host_id FROM rooms WHERE code=?", (room,)).fetchone()
+        contact = c.execute("SELECT contact_email FROM users WHERE id=?", (user["id"],)).fetchone() if user else None
     if not user or not row:
         await ws.close(code=4401 if not user else 4404)
         return
@@ -2707,7 +2717,8 @@ async def ws_room(ws: WebSocket, room: str, token: str = ""):
     if old:
         await hub.raw(old["ws"], {"type": "replaced"})
 
-    state = {"ws": ws, "name": user["name"], "audio": True, "video": True, "screen": False, "hand": False}
+    state = {"ws": ws, "name": user["name"], "guest_email": contact[0] if contact else None,
+             "audio": True, "video": True, "screen": False, "hand": False}
     if is_host or not st.waiting_room or uid in st.admitted:
         await hub.admit(st, uid, state)
     else:

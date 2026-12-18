@@ -4,7 +4,7 @@ import { ConnectionQuality, Room as LkRoom, RoomEvent, Track } from 'livekit-cli
 import {
   Check, Copy, Expand, Hand, Keyboard, LayoutGrid, LayoutPanelLeft, Maximize, MessageSquare, Mic, MicOff,
   MonitorUp, MoreVertical, PhoneOff, Pin, PinOff, Send, Settings as Cog, Sparkles, UserCheck, UserX, Users,
-  Video, VideoOff, WifiOff, X,
+  Video, VideoOff, Wallpaper, WifiOff, X,
 } from '../icons.jsx'
 import { api, getToken } from '../api.js'
 import { useAuth } from '../App.jsx'
@@ -16,6 +16,7 @@ import Settings from '../components/Settings.jsx'
 import { useGrid, useSize } from '../meet/layout.js'
 import { useSpeaking } from '../meet/useSpeaking.js'
 import { useMedia } from '../meet/useMedia.js'
+import { hasEffects } from '../meet/backgrounds.js'
 import { useLevel } from '../meet/useLevel.js'
 import { useRecorder } from '../meet/useRecorder.js'
 
@@ -160,7 +161,7 @@ export default function Room() {
 
   const [layout, setLayout] = useState(() => localStorage.getItem('layout') || 'auto')
   const [menu, setMenu] = useState(null) // more | layout | null
-  const [modal, setModal] = useState(null) // settings | shortcuts | null
+  const [modal, setModal] = useState(null) // settings | effects | shortcuts | null
   const [pinned, setPinned] = useState(null)
   const [panel, setPanel] = useState(null) // chat | people | null
   const [, appTheme] = useTheme() // the room is always dark; its side panel follows the app theme, like Meet
@@ -394,10 +395,12 @@ export default function Room() {
     send({ type: 'state', audio: on })
   }
   const setCam = async (on) => {
-    if (!(await media.toggle('video', on))) return toast('No camera available')
-    send({ type: 'state', video: on })
+    if (!(await media.toggle('video', on))) return toast('Couldn’t turn on the camera')
   }
-  const flipCam = async () => { await media.flip(); send({ type: 'state', video: true }) }
+  const flipCam = () => media.flip()
+  // the camera can also go off on its own (device lost, effect failed), so follow its real state
+  useEffect(() => { if (phase === 'in') send({ type: 'state', video: media.video }) }, [phase, media.video])
+  useEffect(() => { if (phase === 'in' && media.error) toast(media.error) }, [media.error])
   actions.current.forceMute = () => { if (media.streamRef.current.getAudioTracks()[0]?.enabled) { setMic(false); toast('The host muted you') } }
   actions.current.hand = hand
   const toggleHand = () => { setHand(!hand); send({ type: 'state', hand: !hand }) }
@@ -546,6 +549,7 @@ export default function Room() {
               <button className={`cb ${media.video ? '' : 'off'}`} onClick={() => setCam(!media.video)} data-tip={media.video ? 'Turn off camera' : 'Turn on camera'}>
                 {media.video ? <Video size={20} /> : <VideoOff size={20} />}
               </button>
+              <button className={`cb ${hasEffects(media.effects) ? 'on' : ''}`} onClick={() => setModal('effects')} data-tip="Backgrounds & effects"><Wallpaper size={20} /></button>
               <button className="cb" onClick={() => setModal('settings')} data-tip="Audio & video settings"><Cog size={20} /></button>
             </div>
           </div>
@@ -572,7 +576,7 @@ export default function Room() {
             )}
           </div>
         </div>
-        {modal === 'settings' && <Settings media={media} onClose={() => setModal(null)} />}
+        {(modal === 'settings' || modal === 'effects') && <Settings key={modal} media={media} initialTab={modal === 'effects' ? 'effects' : 'audio'} onClose={() => setModal(null)} />}
       </div>
     )
   }
@@ -668,7 +672,7 @@ export default function Room() {
                       {lobby.map((p) => (
                         <li key={p.id}>
                           <Avatar id={p.id} name={p.name} />
-                          <div className="grow ellipsis">{p.name}</div>
+                          <div className="grow ellipsis">{p.name}{p.guest_email && <div className="muted small ellipsis" title={p.guest_email}>Guest · {p.guest_email}</div>}</div>
                           <button className="icon-btn" title="Deny" onClick={() => send({ type: 'deny', id: p.id })}><X size={16} /></button>
                           <button className="icon-btn ok" title="Admit" onClick={() => send({ type: 'admit', id: p.id })}><UserCheck size={16} /></button>
                         </li>
@@ -746,6 +750,7 @@ export default function Room() {
                 <Avatar id={lobby[0].id} name={lobby[0].name} />
                 <div className="grow">
                   <b>{lobby.length === 1 ? lobby[0].name : `${lobby.length} people`}</b>
+                  {lobby.length === 1 && lobby[0].guest_email && <div className="muted small">Guest · {lobby[0].guest_email}</div>}
                   <div className="muted small">{lobby.length === 1 ? 'wants to join this meeting' : 'want to join this meeting'}</div>
                 </div>
               </div>
@@ -796,6 +801,7 @@ export default function Room() {
                     <>
                       <button className="pop-item" onClick={() => setMenu('layout')}><LayoutGrid size={18} /><div>Change layout<div className="muted small">{LAYOUTS.find((l) => l.id === layout)?.label}</div></div></button>
                       <button className="pop-item" onClick={() => { const v = !floatPref; setFloatPref(v); localStorage.setItem('floatSelf', v ? '1' : '0'); setMenu(null) }}><span className="msym">picture_in_picture_alt</span><div>{floatPref ? 'Show my video in the grid' : 'Float my video'}<div className="muted small">{floatPref ? 'Instead of a movable window' : 'Movable, minimizable window'}</div></div></button>
+                      <button className="pop-item" onClick={() => { setModal('effects'); setMenu(null) }}><Wallpaper size={18} /><div>Backgrounds and effects<div className="muted small">Blur, virtual background, centre my face</div></div></button>
                       <button className="pop-item" onClick={toggleRec}><span className="msym" style={{ color: 'var(--danger)' }}>{rec.recording ? 'stop_circle' : 'fiber_manual_record'}</span><div>{rec.recording ? 'Stop recording' : 'Record meeting'}<div className="muted small">{rec.recording ? 'Saves the video to this device' : 'Saved to this device as a video file'}</div></div></button>
                       <button className="pop-item" onClick={toggleFullscreen}><Expand size={18} /><div>{document.fullscreenElement ? 'Exit full screen' : 'Full screen'}</div></button>
                       <button className="pop-item" onClick={() => { copyLink(); setMenu(null); toast('Meeting link copied') }}><Copy size={18} /><div>Copy meeting link</div></button>
@@ -844,7 +850,7 @@ export default function Room() {
         </div>
       </footer>
 
-      {modal === 'settings' && <Settings media={media} onClose={() => setModal(null)} />}
+      {(modal === 'settings' || modal === 'effects') && <Settings key={modal} media={media} initialTab={modal === 'effects' ? 'effects' : 'audio'} onClose={() => setModal(null)} />}
       {modal === 'diag' && (
         <div className="modal-bg" onClick={() => setModal(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 560 }}>

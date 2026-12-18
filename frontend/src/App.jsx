@@ -7,6 +7,7 @@ import Meet from './pages/Meet.jsx'
 import Calendar from './pages/Calendar.jsx'
 import Room from './pages/Room.jsx'
 import Invite from './pages/Invite.jsx'
+import GuestJoin from './pages/GuestJoin.jsx'
 import Trackers from './pages/Trackers.jsx'
 import Tracker from './pages/Tracker.jsx'
 import Shell from './components/Shell.jsx'
@@ -17,11 +18,11 @@ export const useAuth = () => useContext(AuthCtx)
 
 export const isGuest = (u) => !!u?.email?.endsWith('@guest.local')
 
-function Protected({ children, allowGuest = false }) {
+function Protected({ children }) {
   const { user, signOut } = useAuth()
   const loc = useLocation()
   if (!user) return <Navigate to="/login" state={{ from: loc.pathname }} replace />
-  if (isGuest(user) && !allowGuest) {
+  if (isGuest(user)) {
     return (
       <div className="center"><div className="card auth">
         <h2>You’re signed in as a guest</h2>
@@ -64,7 +65,7 @@ export default function App() {
           <Route path="/trackers/:id" element={<Tracker />} />
         </Route>
         <Route path="/invite/:token" element={<Invite />} />
-        <Route path="/room/:code" element={<Protected allowGuest><Room /></Protected>} />
+        <Route path="/room/:code" element={user ? <Room /> : <GuestJoin />} />
         <Route path="*" element={<Navigate to="/meet" replace />} />
       </Routes>
     </AuthCtx.Provider>

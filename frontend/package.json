@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.21",
     "@phosphor-icons/react": "^2.1.10",
     "livekit-client": "^2.26.3",
     "lucide-react": "^1.89.0",

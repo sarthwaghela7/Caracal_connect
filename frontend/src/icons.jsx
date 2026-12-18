@@ -88,6 +88,11 @@ export const Photos = make('photo_library')
 export const Reply = make('reply')
 export const Mood = make('mood')
 export const Block = make('block')
+export const Blur = make('blur_on')
+export const BlurLight = make('blur_circular')
+export const CenterFace = make('center_focus_strong')
+export const AddPhoto = make('add_photo_alternate')
+export const Wallpaper = make('wallpaper')
 
 // trackers
 export const Tracker = make('table_view')

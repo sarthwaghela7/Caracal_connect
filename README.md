@@ -79,3 +79,14 @@ APP_URL=https://your-domain   # optional, base for links in emails
 ```
 
 Without SMTP, invites are still created and invitees who have a Connect account see them in their calendar, but no email goes out.
+
+## Joining without an account
+
+Anyone opening a meeting link without being signed in enters an email and a display name and joins as a guest, with no password. Guests go through the waiting room like everyone else and can't use chats, the calendar or trackers. The email isn't verified; the host sees it next to the guest's name in the waiting list. An email that already has an account has to sign in.
+
+## Backgrounds and face centring
+
+In a meeting (More options → Backgrounds and effects) or before joining, people can blur their background, pick a template or add their own image, and turn on "Centre my face". It all runs in the browser with MediaPipe; the model files are served by this app and custom images stay in that browser. The runtime (about 10 MB, 3 MB compressed) is only downloaded when an effect is first used. If an effect can't run, the camera is turned off instead of showing the room.
+
+- Templates are 1280×720 JPEGs in `frontend/src/meet/backgrounds/`, listed in `frontend/src/meet/backgrounds.js`.
+- `@mediapipe/tasks-vision` is pinned to 0.10.21. Version 1.x sends usage metrics to Google and asks apps to get users' consent, so don't upgrade it without deciding on that.

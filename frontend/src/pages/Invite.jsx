@@ -85,7 +85,7 @@ export default function Invite() {
         {m.status === 'declined' && <p className="muted small">You declined. {m.host_name} will see your reply.</p>}
 
         <div className="row">
-          <button className="btn primary" onClick={() => nav(`/room/${m.code}`)}><Video size={18} /> Join meeting</button>
+          <button className="btn primary" onClick={() => nav(`/room/${m.code}`, { state: { email: m.email } })}><Video size={18} /> Join meeting</button>
           {user && <button className="btn ghost" onClick={() => nav('/calendar')}>Open Calendar</button>}
         </div>
       </div>

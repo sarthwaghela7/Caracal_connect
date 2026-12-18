@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Mic, Speaker, Video, X } from '../icons.jsx'
+import { Mic, Speaker, Video, Wallpaper, X } from '../icons.jsx'
+import Effects from './Effects.jsx'
 import { useLevel } from '../meet/useLevel.js'
 import { Pick } from '../meet/schedule.jsx'
 
@@ -13,14 +14,14 @@ function Select({ label, icon: Icon, list, value, onChange, empty }) {
   )
 }
 
-export default function Settings({ media, onClose }) {
-  const [tab, setTab] = useState('audio')
+export default function Settings({ media, onClose, initialTab = 'audio' }) {
+  const [tab, setTab] = useState(initialTab)
   const ref = useRef(null)
   const level = useLevel(media.stream, tab === 'audio')
   const canSink = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype
   const current = (kind) => media.selected[kind] || media.devices[kind][0]?.id || ''
 
-  useEffect(() => { if (ref.current) ref.current.srcObject = media.stream }, [media.stream, tab])
+  useEffect(() => { if (ref.current) ref.current.srcObject = media.stream }, [media.stream, media.video, tab])
   useEffect(() => {
     const k = (e) => e.key === 'Escape' && onClose()
     addEventListener('keydown', k); return () => removeEventListener('keydown', k)
@@ -44,6 +45,7 @@ export default function Settings({ media, onClose }) {
         <div className="seg">
           <button className={tab === 'audio' ? 'sel' : ''} onClick={() => setTab('audio')}><Mic size={16} /> Audio</button>
           <button className={tab === 'video' ? 'sel' : ''} onClick={() => setTab('video')}><Video size={16} /> Video</button>
+          <button className={tab === 'effects' ? 'sel' : ''} onClick={() => setTab('effects')}><Wallpaper size={16} /> Effects</button>
         </div>
         {media.error && <div className="error">{media.error}</div>}
         {tab === 'audio' ? (
@@ -62,11 +64,12 @@ export default function Settings({ media, onClose }) {
           </div>
         ) : (
           <div className="settings-body">
-            <Select label="Camera" icon={Video} list={media.devices.videoinput} value={current('videoinput')}
-              onChange={(id) => media.switchDevice('videoinput', id)} empty="No camera found" />
+            {tab === 'video' && <Select label="Camera" icon={Video} list={media.devices.videoinput} value={current('videoinput')}
+              onChange={(id) => media.switchDevice('videoinput', id)} empty="No camera found" />}
             <div className="settings-preview">
-              {media.video ? <video ref={ref} autoPlay playsInline muted className="mirror" /> : <span className="muted">Camera is off</span>}
+              {media.video ? <video ref={ref} autoPlay playsInline muted className={media.facing === 'user' ? 'mirror' : ''} /> : <span className="muted">Camera is off</span>}
             </div>
+            {tab === 'effects' && <Effects media={media} />}
           </div>
         )}
       </div>
